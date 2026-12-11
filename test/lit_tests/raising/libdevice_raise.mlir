@@ -544,17 +544,17 @@ module {
   gpu.module @test_module_40 {
     llvm.func @__nv_copysignf(f32, f32) -> f32
     llvm.func @__nv_copysign(f64, f64) -> f64
-    llvm.func @gpu_copysign(%arg0: f32, %arg1: f64) -> !llvm.struct<(f32, f64)> attributes {llvm.emit_c_interface} {
+    llvm.func @gpu_copysign(%arg0: f32, %arg1: f64, %arg2: f32, %arg3: f64) -> !llvm.struct<(f32, f64)> attributes {llvm.emit_c_interface} {
       // CHECK-COUNT-2: math.copysign
-      %0 = llvm.call @__nv_copysignf(%arg0, %arg0) : (f32, f32) -> f32
-      %1 = llvm.call @__nv_copysign(%arg1, %arg1) : (f64, f64) -> f64
+      %0 = llvm.call @__nv_copysignf(%arg0, %arg2) : (f32, f32) -> f32
+      %1 = llvm.call @__nv_copysign(%arg1, %arg3) : (f64, f64) -> f64
       %2 = llvm.mlir.undef : !llvm.struct<(f32, f64)>
       %3 = llvm.insertvalue %0, %2[0] : !llvm.struct<(f32, f64)> 
       %4 = llvm.insertvalue %1, %3[1] : !llvm.struct<(f32, f64)> 
       llvm.return %4 : !llvm.struct<(f32, f64)>
     }
-    llvm.func @_mlir_ciface_gpu_copysign(%arg0: !llvm.ptr, %arg1: f32, %arg2: f64) attributes {llvm.emit_c_interface} {
-      %0 = llvm.call @gpu_copysign(%arg1, %arg2) : (f32, f64) -> !llvm.struct<(f32, f64)>
+    llvm.func @_mlir_ciface_gpu_copysign(%arg0: !llvm.ptr, %arg1: f32, %arg2: f64, %arg3: f32, %arg4: f64) attributes {llvm.emit_c_interface} {
+      %0 = llvm.call @gpu_copysign(%arg1, %arg2, %arg3, %arg4) : (f32, f64, f32, f64) -> !llvm.struct<(f32, f64)>
       llvm.store %0, %arg0 : !llvm.struct<(f32, f64)>, !llvm.ptr
       llvm.return
     }
@@ -790,5 +790,492 @@ module {
       llvm.return %0 : i64
     }
   }
-}
 
+  gpu.module @test_module_51 {
+    llvm.func @__half2float(f16) -> f32
+    llvm.func @__bfloat162float(bf16) -> f32
+    llvm.func @__float2bfloat16(f32) -> bf16
+
+    // CHECK-LABEL: @gpu_half2float
+    llvm.func @gpu_half2float(%arg0: f16) -> f32 {
+      // CHECK: arith.extf %arg0 : f16 to f32
+      %0 = llvm.call @__half2float(%arg0) : (f16) -> f32
+      llvm.return %0 : f32
+    }
+
+    // CHECK-LABEL: @gpu_bfloat162float
+    llvm.func @gpu_bfloat162float(%arg0: bf16) -> f32 {
+      // CHECK: arith.extf %arg0 : bf16 to f32
+      %0 = llvm.call @__bfloat162float(%arg0) : (bf16) -> f32
+      llvm.return %0 : f32
+    }
+
+    // CHECK-LABEL: @gpu_float2bfloat16
+    llvm.func @gpu_float2bfloat16(%arg0: f32) -> bf16 {
+      // CHECK: arith.truncf %arg0 : f32 to bf16
+      %0 = llvm.call @__float2bfloat16(%arg0) : (f32) -> bf16
+      llvm.return %0 : bf16
+    }
+  }
+
+  gpu.module @test_module_52 {
+    llvm.func @__half2float(i16) -> f32
+    llvm.func @__bfloat162float(i16) -> f32
+    llvm.func @__float2bfloat16(f32) -> i16
+
+    // CHECK-LABEL: @gpu_half2float_i16
+    llvm.func @gpu_half2float_i16(%arg0: i16) -> f32 {
+      // CHECK: %[[BC:.*]] = arith.bitcast %arg0 : i16 to f16
+      // CHECK: arith.extf %[[BC]] : f16 to f32
+      %0 = llvm.call @__half2float(%arg0) : (i16) -> f32
+      llvm.return %0 : f32
+    }
+
+    // CHECK-LABEL: @gpu_bfloat162float_i16
+    llvm.func @gpu_bfloat162float_i16(%arg0: i16) -> f32 {
+      // CHECK: %[[BC:.*]] = arith.bitcast %arg0 : i16 to bf16
+      // CHECK: arith.extf %[[BC]] : bf16 to f32
+      %0 = llvm.call @__bfloat162float(%arg0) : (i16) -> f32
+      llvm.return %0 : f32
+    }
+
+    // CHECK-LABEL: @gpu_float2bfloat16_i16
+    llvm.func @gpu_float2bfloat16_i16(%arg0: f32) -> i16 {
+      // CHECK: %[[TRUNC:.*]] = arith.truncf %arg0 : f32 to bf16
+      // CHECK: arith.bitcast %[[TRUNC]] : bf16 to i16
+      %0 = llvm.call @__float2bfloat16(%arg0) : (f32) -> i16
+      llvm.return %0 : i16
+    }
+  }
+
+  gpu.module @test_module_53 {
+    llvm.func @__half2float(!llvm.ptr) -> f32
+    llvm.func @__bfloat162float(!llvm.ptr) -> f32
+
+    // CHECK-LABEL: @gpu_half2float_ptr
+    llvm.func @gpu_half2float_ptr(%arg0: !llvm.ptr) -> f32 {
+      // CHECK: %[[LOAD:.*]] = llvm.load %arg0 : !llvm.ptr -> f16
+      // CHECK: arith.extf %[[LOAD]] : f16 to f32
+      %0 = llvm.call @__half2float(%arg0) : (!llvm.ptr) -> f32
+      llvm.return %0 : f32
+    }
+
+    // CHECK-LABEL: @gpu_bfloat162float_ptr
+    llvm.func @gpu_bfloat162float_ptr(%arg0: !llvm.ptr) -> f32 {
+      // CHECK: %[[LOAD:.*]] = llvm.load %arg0 : !llvm.ptr -> bf16
+      // CHECK: arith.extf %[[LOAD]] : bf16 to f32
+      %0 = llvm.call @__bfloat162float(%arg0) : (!llvm.ptr) -> f32
+      llvm.return %0 : f32
+    }
+
+  }
+
+  gpu.module @test_module_54 {
+    llvm.func @__half2float(!llvm.struct<(i16)>) -> f32
+    llvm.func @__bfloat162float(!llvm.struct<(i16)>) -> f32
+
+    // CHECK-LABEL: @gpu_half2float_struct
+    llvm.func @gpu_half2float_struct(%arg0: !llvm.struct<(i16)>) -> f32 {
+      // CHECK: %[[EXT:.*]] = llvm.extractvalue %arg0[0] : !llvm.struct<(i16)>
+      // CHECK: %[[BC:.*]] = arith.bitcast %[[EXT]] : i16 to f16
+      // CHECK: arith.extf %[[BC]] : f16 to f32
+      %0 = llvm.call @__half2float(%arg0) : (!llvm.struct<(i16)>) -> f32
+      llvm.return %0 : f32
+    }
+
+    // CHECK-LABEL: @gpu_bfloat162float_struct
+    llvm.func @gpu_bfloat162float_struct(%arg0: !llvm.struct<(i16)>) -> f32 {
+      // CHECK: %[[EXT:.*]] = llvm.extractvalue %arg0[0] : !llvm.struct<(i16)>
+      // CHECK: %[[BC:.*]] = arith.bitcast %[[EXT]] : i16 to bf16
+      // CHECK: arith.extf %[[BC]] : bf16 to f32
+      %0 = llvm.call @__bfloat162float(%arg0) : (!llvm.struct<(i16)>) -> f32
+      llvm.return %0 : f32
+    }
+  }
+
+  gpu.module @test_module_half_math {
+    llvm.func @_ZL12__float2halff(f32) -> i16
+    llvm.func @_ZL4hlog6__half(i16) -> i16
+    llvm.func @_ZL6__hdiv6__halfS_(i16, i16) -> i16
+    llvm.func @_ZL12__half2float6__half(i16) -> f32
+    llvm.func @_ZL6__habs6__half(i16) -> i16
+    llvm.func @_ZL5__hlt6__halfS_(i16, i16) -> i1
+    llvm.func @_ZL6__hmul6__halfS_(i16, i16) -> i16
+    llvm.func @_ZL6__hadd6__halfS_(i16, i16) -> i16
+    llvm.func @_ZL5hsqrt6__half(i16) -> i16
+    llvm.func @_ZL6__hsub6__halfS_(i16, i16) -> i16
+    llvm.func @_ZL4hexp6__half(i16) -> i16
+    llvm.func @_ZL6__hneg6__half(i16) -> i16
+
+    llvm.func @gpu_half_math(%arg0: i16, %arg1: i16, %argf: f32) -> !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)> {
+      // CHECK-LABEL: @gpu_half_math
+      // CHECK: arith.truncf
+      // CHECK: math.log
+      // CHECK: arith.divf
+      // CHECK: arith.extf
+      // CHECK: math.absf
+      // CHECK: arith.cmpf olt
+      // CHECK: arith.mulf
+      // CHECK: arith.addf
+      // CHECK: math.sqrt
+      // CHECK: arith.subf
+      // CHECK: math.exp
+      // CHECK: arith.negf
+      %0 = llvm.call @_ZL12__float2halff(%argf) : (f32) -> i16
+      %1 = llvm.call @_ZL4hlog6__half(%arg0) : (i16) -> i16
+      %2 = llvm.call @_ZL6__hdiv6__halfS_(%arg0, %arg0) : (i16, i16) -> i16
+      %3 = llvm.call @_ZL12__half2float6__half(%arg0) : (i16) -> f32
+      %4 = llvm.call @_ZL6__habs6__half(%arg0) : (i16) -> i16
+      %5 = llvm.call @_ZL5__hlt6__halfS_(%arg0, %arg1) : (i16, i16) -> i1
+      %6 = llvm.call @_ZL6__hmul6__halfS_(%arg0, %arg1) : (i16, i16) -> i16
+      %7 = llvm.call @_ZL6__hadd6__halfS_(%arg0, %arg1) : (i16, i16) -> i16
+      %8 = llvm.call @_ZL5hsqrt6__half(%arg0) : (i16) -> i16
+      %9 = llvm.call @_ZL6__hsub6__halfS_(%arg0, %arg1) : (i16, i16) -> i16
+      %10 = llvm.call @_ZL4hexp6__half(%arg0) : (i16) -> i16
+      %11 = llvm.call @_ZL6__hneg6__half(%arg0) : (i16) -> i16
+
+      %s0 = llvm.mlir.undef : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+      %s1 = llvm.insertvalue %0, %s0[0] : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+      %s2 = llvm.insertvalue %1, %s1[1] : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+      %s3 = llvm.insertvalue %2, %s2[2] : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+      %s4 = llvm.insertvalue %3, %s3[3] : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+      %s5 = llvm.insertvalue %4, %s4[4] : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+      %s6 = llvm.insertvalue %5, %s5[5] : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+      %s7 = llvm.insertvalue %6, %s6[6] : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+      %s8 = llvm.insertvalue %7, %s7[7] : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+      %s9 = llvm.insertvalue %8, %s8[8] : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+      %s10 = llvm.insertvalue %9, %s9[9] : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+      %s11 = llvm.insertvalue %10, %s10[10] : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+      %s12 = llvm.insertvalue %11, %s11[11] : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+
+      llvm.return %s12 : !llvm.struct<(i16, i16, i16, f32, i16, i1, i16, i16, i16, i16, i16, i16)>
+    }
+  }
+
+  gpu.module @test_module_bfloat16_math {
+    llvm.func @_ZL16__float2bfloat16f(f32) -> !llvm.struct<(i16)>
+    llvm.func @_ZL32__internal_device_bfloat162floatt(i16) -> f32
+    llvm.func @_ZL22__internal_device_hdiv13__nv_bfloat16S_(!llvm.ptr, !llvm.ptr) -> !llvm.struct<(i16)>
+    llvm.func @_ZL27__internal_sm80_device_hmul13__nv_bfloat16S_(!llvm.ptr, !llvm.ptr) -> !llvm.struct<(i16)>
+    llvm.func @_ZL6__hadd13__nv_bfloat16S_(!llvm.ptr, !llvm.ptr) -> !llvm.struct<(i16)>
+    llvm.func @_ZL27__internal_sm80_device_hsub13__nv_bfloat16S_(!llvm.ptr, !llvm.ptr) -> !llvm.struct<(i16)>
+    llvm.func @_ZL22__internal_device_hneg13__nv_bfloat16(!llvm.ptr) -> !llvm.struct<(i16)>
+
+    // CHECK-LABEL: @gpu_float2bfloat16
+    llvm.func @gpu_float2bfloat16(%arg0: f32) -> !llvm.struct<(i16)> {
+      // CHECK: %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i16)>
+      // CHECK: %[[TRUNC:.*]] = arith.truncf %arg0 : f32 to bf16
+      // CHECK: %[[BC:.*]] = arith.bitcast %[[TRUNC]] : bf16 to i16
+      // CHECK: %[[IN:.*]] = llvm.insertvalue %[[BC]], %[[UNDEF]][0] : !llvm.struct<(i16)> 
+      %0 = llvm.call @_ZL16__float2bfloat16f(%arg0) : (f32) -> !llvm.struct<(i16)>
+      llvm.return %0 : !llvm.struct<(i16)>
+    }
+
+    // CHECK-LABEL: @gpu_bfloat162float
+    llvm.func @gpu_bfloat162float(%arg0: i16) -> f32 {
+      // CHECK: %[[BC:.*]] = arith.bitcast %arg0 : i16 to bf16
+      // CHECK: arith.extf %[[BC]] : bf16 to f32
+      %0 = llvm.call @_ZL32__internal_device_bfloat162floatt(%arg0) : (i16) -> f32
+      llvm.return %0 : f32
+    }
+
+    // CHECK-LABEL: @gpu_bfloat16_add
+    llvm.func @gpu_bfloat16_add(%arg0: !llvm.ptr, %arg1: !llvm.ptr) -> !llvm.struct<(i16)> {
+      // CHECK: %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i16)>
+      // CHECK: %[[LOAD0:.*]] = llvm.load %arg0 : !llvm.ptr -> bf16
+      // CHECK: %[[LOAD1:.*]] = llvm.load %arg1 : !llvm.ptr -> bf16
+      // CHECK: %[[ADD:.*]] = arith.addf %[[LOAD0]], %[[LOAD1]] : bf16
+      // CHECK: %[[BC:.*]] = arith.bitcast %[[ADD]] : bf16 to i16
+      // CHECK: %[[IN:.*]] = llvm.insertvalue %[[BC]], %[[UNDEF]][0] : !llvm.struct<(i16)> 
+      %0 = llvm.call @_ZL6__hadd13__nv_bfloat16S_(%arg0, %arg1) : (!llvm.ptr, !llvm.ptr) -> !llvm.struct<(i16)>
+      llvm.return %0 : !llvm.struct<(i16)>
+    }
+
+    // CHECK-LABEL: @gpu_bfloat16_mul
+    llvm.func @gpu_bfloat16_mul(%arg0: !llvm.ptr, %arg1: !llvm.ptr) -> !llvm.struct<(i16)> {
+      // CHECK: %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i16)>
+      // CHECK: %[[LOAD0:.*]] = llvm.load %arg0 : !llvm.ptr -> bf16
+      // CHECK: %[[LOAD1:.*]] = llvm.load %arg1 : !llvm.ptr -> bf16
+      // CHECK: %[[MUL:.*]] = arith.mulf %[[LOAD0]], %[[LOAD1]] : bf16
+      // CHECK: %[[BC:.*]] = arith.bitcast %[[MUL]] : bf16 to i16
+      // CHECK: %[[IN:.*]] = llvm.insertvalue %[[BC]], %[[UNDEF]][0] : !llvm.struct<(i16)> 
+      %0 = llvm.call @_ZL27__internal_sm80_device_hmul13__nv_bfloat16S_(%arg0, %arg1) : (!llvm.ptr, !llvm.ptr) -> !llvm.struct<(i16)>
+      llvm.return %0 : !llvm.struct<(i16)>
+    }
+
+    // CHECK-LABEL: @gpu_bfloat16_div
+    llvm.func @gpu_bfloat16_div(%arg0: !llvm.ptr, %arg1: !llvm.ptr) -> !llvm.struct<(i16)> {
+      // CHECK: %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i16)>
+      // CHECK: %[[LOAD0:.*]] = llvm.load %arg0 : !llvm.ptr -> bf16
+      // CHECK: %[[LOAD1:.*]] = llvm.load %arg1 : !llvm.ptr -> bf16
+      // CHECK: %[[DIV:.*]] = arith.divf %[[LOAD0]], %[[LOAD1]] : bf16
+      // CHECK: %[[BC:.*]] = arith.bitcast %[[DIV]] : bf16 to i16
+      // CHECK: %[[IN:.*]] = llvm.insertvalue %[[BC]], %[[UNDEF]][0] : !llvm.struct<(i16)> 
+      %0 = llvm.call @_ZL22__internal_device_hdiv13__nv_bfloat16S_(%arg0, %arg1) : (!llvm.ptr, !llvm.ptr) -> !llvm.struct<(i16)>
+      llvm.return %0 : !llvm.struct<(i16)>
+    }
+
+    // CHECK-LABEL: @gpu_bfloat16_sub
+    llvm.func @gpu_bfloat16_sub(%arg0: !llvm.ptr, %arg1: !llvm.ptr) -> !llvm.struct<(i16)> {
+      // CHECK: %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i16)>
+      // CHECK: %[[LOAD0:.*]] = llvm.load %arg0 : !llvm.ptr -> bf16
+      // CHECK: %[[LOAD1:.*]] = llvm.load %arg1 : !llvm.ptr -> bf16
+      // CHECK: %[[SUB:.*]] = arith.subf %[[LOAD0]], %[[LOAD1]] : bf16
+      // CHECK: %[[BC:.*]] = arith.bitcast %[[SUB]] : bf16 to i16
+      // CHECK: %[[IN:.*]] = llvm.insertvalue %[[BC]], %[[UNDEF]][0] : !llvm.struct<(i16)> 
+      %0 = llvm.call @_ZL27__internal_sm80_device_hsub13__nv_bfloat16S_(%arg0, %arg1) : (!llvm.ptr, !llvm.ptr) -> !llvm.struct<(i16)>
+      llvm.return %0 : !llvm.struct<(i16)>
+    }
+
+    // CHECK-LABEL: @gpu_bfloat16_neg
+    llvm.func @gpu_bfloat16_neg(%arg0: !llvm.ptr) -> !llvm.struct<(i16)> {
+      // CHECK: %[[UNDEF:.*]] = llvm.mlir.undef : !llvm.struct<(i16)>
+      // CHECK: %[[LOAD:.*]] = llvm.load %arg0 : !llvm.ptr -> bf16
+      // CHECK: %[[NEG:.*]] = arith.negf %[[LOAD]] : bf16
+      // CHECK: %[[BC:.*]] = arith.bitcast %[[NEG]] : bf16 to i16
+      // CHECK: %[[IN:.*]] = llvm.insertvalue %[[BC]], %[[UNDEF]][0] : !llvm.struct<(i16)> 
+      %0 = llvm.call @_ZL22__internal_device_hneg13__nv_bfloat16(%arg0) : (!llvm.ptr) -> !llvm.struct<(i16)>
+      llvm.return %0 : !llvm.struct<(i16)>
+    }
+
+  }
+
+  gpu.module @test_module_inline_asm {
+    // CHECK-LABEL: @gpu_inline_asm_f32_to_f16
+    llvm.func @gpu_inline_asm_f32_to_f16(%arg0: f32) -> i16 {
+      // CHECK: %[[TRUNC:.*]] = arith.truncf %arg0 : f32 to f16
+      // CHECK: arith.bitcast %[[TRUNC]] : f16 to i16
+      %0 = llvm.inline_asm asm_dialect = att "{  cvt.rn.f16.f32 $0, $1;}\n", "=h,f" %arg0 : (f32) -> i16
+      llvm.return %0 : i16
+    }
+
+    // CHECK-LABEL: @gpu_inline_asm_f16_to_f32
+    llvm.func @gpu_inline_asm_f16_to_f32(%arg0: i16) -> f32 {
+      // CHECK: %[[CAST:.*]] = arith.bitcast %arg0 : i16 to f16
+      // CHECK: arith.extf %[[CAST]] : f16 to f32
+      %0 = llvm.inline_asm asm_dialect = att "{  cvt.f32.f16 $0, $1;}\n", "=f,h" %arg0 : (i16) -> f32
+      llvm.return %0 : f32
+    }
+  }
+
+  gpu.module @test_module_rcp {
+    llvm.func @__nv_drcp_rn(f64) -> f64
+    llvm.func @__nv_frcp_rn(f32) -> f32
+    // CHECK-LABEL: @gpu_drcp
+    llvm.func @gpu_drcp(%arg0: f64) -> f64 {
+      // CHECK: %[[ONE:.*]] = arith.constant 1.000000e+00 : f64
+      // CHECK: arith.divf %[[ONE]], %arg0 : f64
+      %0 = llvm.call @__nv_drcp_rn(%arg0) : (f64) -> f64
+      llvm.return %0 : f64
+    }
+    // CHECK-LABEL: @gpu_frcp
+    llvm.func @gpu_frcp(%arg0: f32) -> f32 {
+      // CHECK: %[[ONE:.*]] = arith.constant 1.000000e+00 : f32
+      // CHECK: arith.divf %[[ONE]], %arg0 : f32
+      %0 = llvm.call @__nv_frcp_rn(%arg0) : (f32) -> f32
+      llvm.return %0 : f32
+    }
+  }
+  gpu.module @test_module_fmuladd {
+    // CHECK-LABEL: @llvm_fmuladd
+    llvm.func @llvm_fmuladd(%arg0: f32, %arg1: f32, %arg2: f32) -> f32 {
+      // fmuladd only permits fusing; it must not become the strict math.fma.
+      // CHECK: enzymexla.math.fmuladd
+      // CHECK-NOT: math.fma
+      %0 = "llvm.intr.fmuladd"(%arg0, %arg1, %arg2) : (f32, f32, f32) -> f32
+      llvm.return %0 : f32
+    }
+  }
+  gpu.module @test_module_nvvm_rcp {
+    // CHECK-LABEL: @gpu_nvvm_rcp
+    llvm.func @gpu_nvvm_rcp(%arg0: f32) -> f32 {
+      // CHECK: %[[ONE:.*]] = arith.constant 1.000000e+00 : f32
+      // CHECK: arith.divf %[[ONE]], %arg0 fastmath<afn> : f32
+      %0 = nvvm.rcp.approx.ftz.f %arg0 : f32
+      llvm.return %0 : f32
+    }
+  }
+  gpu.module @test_module_nvvm_rsqrt_approx {
+    // CHECK-LABEL: @gpu_nvvm_rsqrt_approx_f
+    llvm.func @gpu_nvvm_rsqrt_approx_f(%arg0: f32) -> f32 {
+      // CHECK: math.rsqrt %arg0 fastmath<afn> : f32
+      %0 = llvm.call_intrinsic "llvm.nvvm.rsqrt.approx.f"(%arg0) : (f32) -> f32
+      llvm.return %0 : f32
+    }
+    // CHECK-LABEL: @gpu_nvvm_rsqrt_approx_d
+    llvm.func @gpu_nvvm_rsqrt_approx_d(%arg0: f64) -> f64 {
+      // CHECK: math.rsqrt %arg0 fastmath<afn> : f64
+      %0 = llvm.call_intrinsic "llvm.nvvm.rsqrt.approx.d"(%arg0) : (f64) -> f64
+      llvm.return %0 : f64
+    }
+  }
+  gpu.module @test_module_erfc {
+    llvm.func @__nv_erfcf(f32) -> f32
+    llvm.func @__nv_erfc(f64) -> f64
+    llvm.func @gpu_erfc(%arg0: f32, %arg1: f64) -> !llvm.struct<(f32, f64)> attributes {llvm.emit_c_interface} {
+      // CHECK-COUNT-2: math.erfc
+      %0 = llvm.call @__nv_erfcf(%arg0) : (f32) -> f32
+      %1 = llvm.call @__nv_erfc(%arg1) : (f64) -> f64
+      %2 = llvm.mlir.undef : !llvm.struct<(f32, f64)>
+      %3 = llvm.insertvalue %0, %2[0] : !llvm.struct<(f32, f64)>
+      %4 = llvm.insertvalue %1, %3[1] : !llvm.struct<(f32, f64)>
+      llvm.return %4 : !llvm.struct<(f32, f64)>
+    }
+    llvm.func @_mlir_ciface_gpu_erfc(%arg0: !llvm.ptr, %arg1: f32, %arg2: f64) attributes {llvm.emit_c_interface} {
+      %0 = llvm.call @gpu_erfc(%arg1, %arg2) : (f32, f64) -> !llvm.struct<(f32, f64)>
+      llvm.store %0, %arg0 : !llvm.struct<(f32, f64)>, !llvm.ptr
+      llvm.return
+    }
+  }
+  gpu.module @test_module_exp10 {
+    llvm.func @__nv_exp10f(f32) -> f32
+    llvm.func @__nv_exp10(f64) -> f64
+    llvm.func @exp10(f64) -> f64
+    // CHECK-LABEL: @gpu_exp10_f32
+    llvm.func @gpu_exp10_f32(%arg0: f32) -> f32 {
+      // CHECK: %[[LOG2OF10:.*]] = arith.constant {{.*}} : f32
+      // CHECK: %[[SCALED:.*]] = arith.mulf %arg0, %[[LOG2OF10]] : f32
+      // CHECK: math.exp2 %[[SCALED]] : f32
+      %0 = llvm.call @__nv_exp10f(%arg0) : (f32) -> f32
+      llvm.return %0 : f32
+    }
+    // CHECK-LABEL: @gpu_exp10_f64
+    llvm.func @gpu_exp10_f64(%arg0: f64) -> f64 {
+      // CHECK: %[[LOG2OF10:.*]] = arith.constant {{.*}} : f64
+      // CHECK: %[[SCALED:.*]] = arith.mulf %arg0, %[[LOG2OF10]] : f64
+      // CHECK: math.exp2 %[[SCALED]] : f64
+      %0 = llvm.call @__nv_exp10(%arg0) : (f64) -> f64
+      llvm.return %0 : f64
+    }
+    // CHECK-LABEL: @libm_exp10_f64
+    llvm.func @libm_exp10_f64(%arg0: f64) -> f64 {
+      // CHECK: %[[LOG2OF10:.*]] = arith.constant {{.*}} : f64
+      // CHECK: %[[SCALED:.*]] = arith.mulf %arg0, %[[LOG2OF10]] : f64
+      // CHECK: math.exp2 %[[SCALED]] : f64
+      %0 = llvm.call @exp10(%arg0) : (f64) -> f64
+      llvm.return %0 : f64
+    }
+  }
+  gpu.module @test_module_hypot {
+    llvm.func @__nv_hypotf(f32, f32) -> f32
+    llvm.func @__nv_hypot(f64, f64) -> f64
+    llvm.func @hypotf(f32, f32) -> f32
+    llvm.func @hypot(f64, f64) -> f64
+    // CHECK-LABEL: llvm.func @gpu_hypot(%arg0: f32, %arg1: f64) -> !llvm.struct<(f32, f64, f32, f64)> {
+    // CHECK-NEXT: %0 = llvm.mlir.undef : !llvm.struct<(f32, f64, f32, f64)>
+    // CHECK-NEXT: %1 = enzymexla.math.hypot %arg0, %arg0 : (f32, f32) -> f32
+    // CHECK-NEXT: %2 = enzymexla.math.hypot %arg1, %arg1 : (f64, f64) -> f64
+    // CHECK-NEXT: %3 = enzymexla.math.hypot %arg0, %arg0 : (f32, f32) -> f32
+    // CHECK-NEXT: %4 = enzymexla.math.hypot %arg1, %arg1 : (f64, f64) -> f64
+    llvm.func @gpu_hypot(%arg0: f32, %arg1: f64) -> !llvm.struct<(f32, f64, f32, f64)> {
+      %0 = llvm.mlir.undef : !llvm.struct<(f32, f64, f32, f64)>
+      %1 = llvm.call @__nv_hypotf(%arg0, %arg0) : (f32, f32) -> f32
+      %2 = llvm.call @__nv_hypot(%arg1, %arg1) : (f64, f64) -> f64
+      %3 = llvm.call @hypotf(%arg0, %arg0) : (f32, f32) -> f32
+      %4 = llvm.call @hypot(%arg1, %arg1) : (f64, f64) -> f64
+      %5 = llvm.insertvalue %1, %0[0] : !llvm.struct<(f32, f64, f32, f64)>
+      %6 = llvm.insertvalue %2, %5[1] : !llvm.struct<(f32, f64, f32, f64)>
+      %7 = llvm.insertvalue %3, %6[2] : !llvm.struct<(f32, f64, f32, f64)>
+      %8 = llvm.insertvalue %4, %7[3] : !llvm.struct<(f32, f64, f32, f64)>
+      llvm.return %8 : !llvm.struct<(f32, f64, f32, f64)>
+    }
+  }
+  gpu.module @test_module_nearbyint {
+    llvm.func @__nv_nearbyintf(f32) -> f32
+    llvm.func @__nv_nearbyint(f64) -> f64
+    llvm.func @nearbyintf(f32) -> f32
+    llvm.func @nearbyint(f64) -> f64
+    // CHECK-LABEL: llvm.func @gpu_nearbyint(%arg0: f32, %arg1: f64) -> !llvm.struct<(f32, f64, f32, f64)> {
+    // CHECK-NEXT: %0 = llvm.mlir.undef : !llvm.struct<(f32, f64, f32, f64)>
+    // CHECK-NEXT: %1 = math.roundeven %arg0 : f32
+    // CHECK-NEXT: %2 = math.roundeven %arg1 : f64
+    // CHECK-NEXT: %3 = math.roundeven %arg0 : f32
+    // CHECK-NEXT: %4 = math.roundeven %arg1 : f64
+    // CHECK-NEXT: %5 = llvm.insertvalue %1, %0[0] : !llvm.struct<(f32, f64, f32, f64)>
+    // CHECK-NEXT: %6 = llvm.insertvalue %2, %5[1] : !llvm.struct<(f32, f64, f32, f64)>
+    // CHECK-NEXT: %7 = llvm.insertvalue %3, %6[2] : !llvm.struct<(f32, f64, f32, f64)>
+    // CHECK-NEXT: %8 = llvm.insertvalue %4, %7[3] : !llvm.struct<(f32, f64, f32, f64)>
+    // CHECK-NEXT: llvm.return %8 : !llvm.struct<(f32, f64, f32, f64)>
+    // CHECK-NEXT: }
+    llvm.func @gpu_nearbyint(%arg0: f32, %arg1: f64) -> !llvm.struct<(f32, f64, f32, f64)> {
+      %0 = llvm.call @__nv_nearbyintf(%arg0) : (f32) -> f32
+      %1 = llvm.call @__nv_nearbyint(%arg1) : (f64) -> f64
+      %2 = llvm.call @nearbyintf(%arg0) : (f32) -> f32
+      %3 = llvm.call @nearbyint(%arg1) : (f64) -> f64
+      %4 = llvm.mlir.undef : !llvm.struct<(f32, f64, f32, f64)>
+      %5 = llvm.insertvalue %0, %4[0] : !llvm.struct<(f32, f64, f32, f64)>
+      %6 = llvm.insertvalue %1, %5[1] : !llvm.struct<(f32, f64, f32, f64)>
+      %7 = llvm.insertvalue %2, %6[2] : !llvm.struct<(f32, f64, f32, f64)>
+      %8 = llvm.insertvalue %3, %7[3] : !llvm.struct<(f32, f64, f32, f64)>
+      llvm.return %8 : !llvm.struct<(f32, f64, f32, f64)>
+    }
+  }
+  gpu.module @test_module_llrint {
+    llvm.func @__nv_llrintf(f32) -> i64
+    llvm.func @__nv_llrint(f64) -> i64
+    llvm.func @llrintf(f32) -> i64
+    llvm.func @llrint(f64) -> i64
+    // CHECK-LABEL: llvm.func @gpu_llrint(%arg0: f32, %arg1: f64) -> !llvm.struct<(i64, i64, i64, i64)> {
+    // CHECK-NEXT: %0 = llvm.mlir.undef : !llvm.struct<(i64, i64, i64, i64)>
+    // CHECK-NEXT: %1 = math.roundeven %arg0 : f32
+    // CHECK-NEXT: %2 = arith.fptosi %1 : f32 to i64
+    // CHECK-NEXT: %3 = math.roundeven %arg1 : f64
+    // CHECK-NEXT: %4 = arith.fptosi %3 : f64 to i64
+    // CHECK-NEXT: %5 = math.roundeven %arg0 : f32
+    // CHECK-NEXT: %6 = arith.fptosi %5 : f32 to i64
+    // CHECK-NEXT: %7 = math.roundeven %arg1 : f64
+    // CHECK-NEXT: %8 = arith.fptosi %7 : f64 to i64
+    // CHECK-NEXT: %9 = llvm.insertvalue %2, %0[0] : !llvm.struct<(i64, i64, i64, i64)>
+    // CHECK-NEXT: %10 = llvm.insertvalue %4, %9[1] : !llvm.struct<(i64, i64, i64, i64)>
+    // CHECK-NEXT: %11 = llvm.insertvalue %6, %10[2] : !llvm.struct<(i64, i64, i64, i64)>
+    // CHECK-NEXT: %12 = llvm.insertvalue %8, %11[3] : !llvm.struct<(i64, i64, i64, i64)>
+    // CHECK-NEXT: llvm.return %12 : !llvm.struct<(i64, i64, i64, i64)>
+    // CHECK-NEXT: }
+    llvm.func @gpu_llrint(%arg0: f32, %arg1: f64) -> !llvm.struct<(i64, i64, i64, i64)> {
+      %0 = llvm.call @__nv_llrintf(%arg0) : (f32) -> i64
+      %1 = llvm.call @__nv_llrint(%arg1) : (f64) -> i64
+      %2 = llvm.call @llrintf(%arg0) : (f32) -> i64
+      %3 = llvm.call @llrint(%arg1) : (f64) -> i64
+      %4 = llvm.mlir.undef : !llvm.struct<(i64, i64, i64, i64)>
+      %5 = llvm.insertvalue %0, %4[0] : !llvm.struct<(i64, i64, i64, i64)>
+      %6 = llvm.insertvalue %1, %5[1] : !llvm.struct<(i64, i64, i64, i64)>
+      %7 = llvm.insertvalue %2, %6[2] : !llvm.struct<(i64, i64, i64, i64)>
+      %8 = llvm.insertvalue %3, %7[3] : !llvm.struct<(i64, i64, i64, i64)>
+      llvm.return %8 : !llvm.struct<(i64, i64, i64, i64)>
+    }
+  }
+  gpu.module @test_module_llround {
+    llvm.func @__nv_llroundf(f32) -> i64
+    llvm.func @__nv_llround(f64) -> i64
+    llvm.func @llroundf(f32) -> i64
+    llvm.func @llround(f64) -> i64
+    // CHECK-LABEL: llvm.func @gpu_llround(%arg0: f32, %arg1: f64) -> !llvm.struct<(i64, i64, i64, i64)> {
+    // CHECK-NEXT: %0 = llvm.mlir.undef : !llvm.struct<(i64, i64, i64, i64)>
+    // CHECK-NEXT: %1 = math.round %arg0 : f32
+    // CHECK-NEXT: %2 = arith.fptosi %1 : f32 to i64
+    // CHECK-NEXT: %3 = math.round %arg1 : f64
+    // CHECK-NEXT: %4 = arith.fptosi %3 : f64 to i64
+    // CHECK-NEXT: %5 = math.round %arg0 : f32
+    // CHECK-NEXT: %6 = arith.fptosi %5 : f32 to i64
+    // CHECK-NEXT: %7 = math.round %arg1 : f64
+    // CHECK-NEXT: %8 = arith.fptosi %7 : f64 to i64
+    // CHECK-NEXT: %9 = llvm.insertvalue %2, %0[0] : !llvm.struct<(i64, i64, i64, i64)>
+    // CHECK-NEXT: %10 = llvm.insertvalue %4, %9[1] : !llvm.struct<(i64, i64, i64, i64)>
+    // CHECK-NEXT: %11 = llvm.insertvalue %6, %10[2] : !llvm.struct<(i64, i64, i64, i64)>
+    // CHECK-NEXT: %12 = llvm.insertvalue %8, %11[3] : !llvm.struct<(i64, i64, i64, i64)>
+    // CHECK-NEXT: llvm.return %12 : !llvm.struct<(i64, i64, i64, i64)>
+    // CHECK-NEXT: }
+    llvm.func @gpu_llround(%arg0: f32, %arg1: f64) -> !llvm.struct<(i64, i64, i64, i64)> {
+      %0 = llvm.call @__nv_llroundf(%arg0) : (f32) -> i64
+      %1 = llvm.call @__nv_llround(%arg1) : (f64) -> i64
+      %2 = llvm.call @llroundf(%arg0) : (f32) -> i64
+      %3 = llvm.call @llround(%arg1) : (f64) -> i64
+      %4 = llvm.mlir.undef : !llvm.struct<(i64, i64, i64, i64)>
+      %5 = llvm.insertvalue %0, %4[0] : !llvm.struct<(i64, i64, i64, i64)>
+      %6 = llvm.insertvalue %1, %5[1] : !llvm.struct<(i64, i64, i64, i64)>
+      %7 = llvm.insertvalue %2, %6[2] : !llvm.struct<(i64, i64, i64, i64)>
+      %8 = llvm.insertvalue %3, %7[3] : !llvm.struct<(i64, i64, i64, i64)>
+      llvm.return %8 : !llvm.struct<(i64, i64, i64, i64)>
+    }
+  }
+}

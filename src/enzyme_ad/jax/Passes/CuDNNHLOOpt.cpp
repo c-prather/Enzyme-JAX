@@ -120,7 +120,8 @@ struct DotGeneralElementwiseToCuDNNFusion
         ArrayAttr::get(rewriter.getContext(), {FlatSymbolRefAttr::get(fnSym)}),
         /*operand_layouts=*/nullptr,
         /*result_layouts=*/nullptr,
-        /*output_operand_aliases=*/nullptr);
+        /*output_operand_aliases=*/nullptr,
+        /*result_tilings*/ nullptr);
 
     auto funcTy = rewriter.getFunctionType(
         {dotGeneralLhsTy, dotGeneralRhsTy, elemOtherTy}, {resultTy});
@@ -172,8 +173,9 @@ struct CuDNNHLOOptPass : public enzyme::impl::CuDNNHLOOptBase<CuDNNHLOOptPass> {
         context);
 
     GreedyRewriteConfig config;
-    if (failed(applyPatternsAndFoldGreedily(getOperation(), std::move(patterns),
-                                            config))) {
+    config.enableFolding();
+    if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
+                                     config))) {
       signalPassFailure();
     }
   }

@@ -64,6 +64,13 @@ static bool couldWrite(Operation *op) {
   return true;
 }
 
+// Internal linkage: Enzyme's RemovalUtils.cpp declares an unrelated
+// `struct Node` at global scope. Two distinct definitions of the same
+// name would be an ODR violation, and the linker would silently pick one
+// COMDAT copy of `Node::Node()` (and of every `std::deque<Node>` member)
+// for both, corrupting the stack of whichever translation unit lost.
+namespace {
+
 struct Node {
   Operation *O;
   Value V;
@@ -114,6 +121,8 @@ void dump(Graph &G) {
     }
   }
 }
+
+} // namespace
 
 /* Returns true if there is a path from source 's' to sink 't' in
    residual graph. Also fills parent[] to store the path */
@@ -2654,7 +2663,8 @@ struct Reg2MemIf : public OpRewritePattern<T> {
           // Only erase during the else, since we need that there
           memref::StoreOp::create(rewriter, storeOp.getLoc(), val,
                                   map.lookupOrDefault(storeOp.getMemref()),
-                                  inds);
+                                  inds, /*nontemporal=*/false,
+                                  storeOp.getMaybeAlign());
         }
       } else if (!isUndef(val)) {
         memref::StoreOp::create(rewriter, op.getLoc(), val, alloc,
@@ -2714,7 +2724,8 @@ struct Reg2MemIf : public OpRewritePattern<T> {
             inds.push_back(map.lookupOrDefault(ind));
 
           rewriter.replaceOpWithNewOp<memref::StoreOp>(
-              storeOp, val, map.lookupOrDefault(storeOp.getMemref()), inds);
+              storeOp, val, map.lookupOrDefault(storeOp.getMemref()), inds,
+              /*nontemporal=*/false, storeOp.getMaybeAlign());
         }
       } else if (!isUndef(val)) {
         memref::StoreOp::create(rewriter, op.getLoc(), val, alloc,
@@ -2919,8 +2930,9 @@ struct SCFCPUifyPass : public enzyme::impl::SCFCPUifyBase<SCFCPUifyPass> {
         //  config.maxIterations = 142;
         mlir::GreedyRewriteConfig config;
         config.setMaxIterations(142);
-        if (failed(applyPatternsAndFoldGreedily(getOperation(),
-                                                std::move(patterns), config))) {
+        config.enableFolding();
+        if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
+                                         config))) {
           signalPassFailure();
           return;
         }
@@ -2928,9 +2940,10 @@ struct SCFCPUifyPass : public enzyme::impl::SCFCPUifyBase<SCFCPUifyPass> {
       {
         RewritePatternSet patterns(&getContext());
         GreedyRewriteConfig config;
+        config.enableFolding();
         patterns.insert<LowerCacheLoad>(&getContext());
-        if (failed(applyPatternsAndFoldGreedily(getOperation(),
-                                                std::move(patterns), config))) {
+        if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
+                                         config))) {
           signalPassFailure();
           return;
         }

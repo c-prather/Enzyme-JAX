@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 #pragma once
 
+#include "mlir/IR/IRMapping.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
 
@@ -15,6 +16,33 @@
 namespace mlir {
 
 namespace enzyme {
+
+// Whether `v` is defined outside `op` or is a carried argument passed straight
+// through. On success `outerValue` is the value outside the loop it equals.
+bool isDirectlyInvariant(stablehlo::WhileOp op, Value v, Value &outerValue);
+bool isDirectlyInvariant(stablehlo::WhileOp op, Value v);
+
+// Memoized loop-invariance analysis of a while body. Call `invalidate` after
+// rewriting the body.
+struct WhileLoopInvariance {
+  explicit WhileLoopInvariance(stablehlo::WhileOp op_) : op(op_) {}
+
+  // On success `outerValue` is the equal value outside the loop if there is
+  // one; otherwise it is null and `canBeHoisted` lists the ops to recompute
+  // `v` outside the loop.
+  bool isConstantAcrossIterations(Value v);
+  bool isConstantAcrossIterations(Value v, Value &outerValue,
+                                  SmallVector<Operation *> &canBeHoisted);
+
+  void invalidate() { invarianceCache.clear(); }
+
+private:
+  bool computeInvariance(Value v);
+  void collectHoistableChain(Value v, SmallVectorImpl<Operation *> &chain);
+
+  stablehlo::WhileOp op;
+  DenseMap<Value, bool> invarianceCache;
+};
 
 struct WhileLoopInfo {
   struct AffineIndexInfo {
@@ -27,7 +55,7 @@ struct WhileLoopInfo {
     llvm::APInt max;
   };
 
-  WhileLoopInfo(stablehlo::WhileOp op_) : op(op_) {}
+  WhileLoopInfo(stablehlo::WhileOp op_) : op(op_), invariance(op_) {}
 
   LogicalResult computeInfo();
 
@@ -49,28 +77,42 @@ struct WhileLoopInfo {
 
   mlir::Value getStart() { return start; }
 
-  mlir::Value getStep(OpBuilder &builder);
+  mlir::Value getLimit() { return limit; }
 
-  // assumes computeInfo() has been called and was successful
-  // returns the induction variable in the body of the while op
-  Value getInductionVariable() {
+  mlir::Value getStep(OpBuilder &builder, const IRMapping &mapping = {});
+
+  // returns the arg number of the iv. assumes computeInfo() has been called and
+  // was successful
+  size_t getArgNumber() {
     auto &condBlk = op.getCond().front();
     auto condTerm = cast<stablehlo::ReturnOp>(condBlk.getTerminator());
     auto condV = condTerm->getOperand(0);
     auto cond = condV.getDefiningOp<stablehlo::CompareOp>();
     if (!cond ||
         cond.getComparisonDirection() != stablehlo::ComparisonDirection::LT) {
-      return nullptr;
+      return -1;
     }
     auto induct = dyn_cast<BlockArgument>(cond.getOperand(0));
-    auto blockArgNum = induct.getArgNumber();
-    return op.getBody().front().getArgument(blockArgNum);
+    size_t blockArgNum = induct.getArgNumber();
+    return blockArgNum;
+  }
+
+  // assumes computeInfo() has been called and was successful
+  // returns the induction variable in the body of the while op
+  Value getInductionVariable() {
+    auto blockArgNum = getArgNumber();
+    return blockArgNum == -1 ? nullptr
+                             : op.getBody().front().getArgument(blockArgNum);
   }
 
   int64_t getConstantNumIters();
-  Value getNumIters(OpBuilder &builder);
+  Value getNumIters(OpBuilder &builder, const IRMapping &mapping = {});
 
+  // Fills the map of getAffineIndexInfo(). Walks the whole body, so it runs
+  // once, on demand; computeInfo() does not need it.
   void propagateAffineIndexInfo();
+  // Records `v` as `curInfo` and propagates it to its users, without looking
+  // through slices of iotas.
   void propagateAffineIndexInfo(Value v, AffineIndexInfo curInfo,
                                 SmallVectorImpl<Value> &newPropagated);
 
@@ -80,21 +122,33 @@ struct WhileLoopInfo {
 
   std::optional<Bounds> getBounds(Value v);
 
-  llvm::MapVector<Value, AffineIndexInfo> getAffineIndexInfo() {
+  // The map has an entry per value that is affine in the induction variable;
+  // in a long loop body that is many entries, so it is handed out by
+  // reference. Bind it with `auto &`. Computed on first use.
+  const llvm::MapVector<Value, AffineIndexInfo> &getAffineIndexInfo() {
+    propagateAffineIndexInfo();
     return affineIndexInfo;
   }
 
-  llvm::DenseMap<Value, Bounds> &getBoundsMap() { return boundsMap; }
+  llvm::MapVector<Value, Bounds> &getBoundsMap() { return boundsMap; }
 
   unsigned getBoundsBitWidth() const { return boundsBitWidth; }
 
-  bool isConstantAcrossIterations(Value v, bool checkOperands = true);
-  bool isConstantAcrossIterations(Value v, Value &outerValue,
-                                  SmallVector<Operation *> &canBeHoisted,
-                                  bool checkOperands = true);
+  // The invariance analysis of the body, shared by every query on this loop.
+  // A caller that erases ops of the body invalidates it.
+  WhileLoopInvariance &getInvariance() { return invariance; }
 
   bool canHoistOperationFromLoop(mlir::stablehlo::DynamicSliceOp sliceOp,
                                  SmallVectorImpl<int64_t> &dimensions);
+  // Whether hoisting `sliceOp` over `dimensions` out of the loop can succeed,
+  // including that the region it sweeps fits `operand`. Pure: callers decide
+  // with it before creating any op, so a refused hoist leaves nothing behind.
+  bool canHoistOperationFromLoop(Value operand,
+                                 mlir::stablehlo::DynamicSliceOp sliceOp,
+                                 SmallVectorImpl<int64_t> &dimensions);
+  bool slicedRegionFitsOperand(Value operand,
+                               mlir::stablehlo::DynamicSliceOp sliceOp,
+                               int64_t sliceIndex);
   bool hoistOperationFromLoop(OpBuilder &builder, Value operand,
                               mlir::stablehlo::DynamicSliceOp sliceOp,
                               int64_t sliceIndex, Value &result);
@@ -129,8 +183,11 @@ private:
 
   llvm::MapVector<Value, AffineIndexInfo> affineIndexInfo;
   DenseSet<Value> affineIndexPropagationVisited;
+  bool affineIndexInfoPropagated = false;
 
-  llvm::DenseMap<Value, Bounds> boundsMap;
+  WhileLoopInvariance invariance;
+
+  llvm::MapVector<Value, Bounds> boundsMap;
   unsigned int boundsBitWidth;
 
   std::optional<Bounds> computeBounds(Operation *op);
@@ -145,6 +202,11 @@ private:
 
   AffineIndexInfo updateAffineIndexInfo(AffineIndexInfo curInfo,
                                         llvm::APInt scale, llvm::APInt offset);
+
+  AffineIndexInfo getInductionVariableInfo();
+  std::optional<AffineIndexInfo>
+  getUserAffineIndexInfo(Operation *user, AffineIndexInfo curInfo);
+  std::optional<AffineIndexInfo> traceAffineIndexInfo(Value v);
 };
 
 template <typename OpTy>

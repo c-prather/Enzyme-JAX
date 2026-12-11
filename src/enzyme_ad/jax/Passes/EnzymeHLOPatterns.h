@@ -8,6 +8,8 @@
 
 #include <stdint.h>
 
+#include "mlir/Support/LogicalResult.h"
+
 namespace mlir {
 class MLIRContext;
 class PatternBenefit;
@@ -39,6 +41,24 @@ void addNoNanDivSimplify(RewritePatternSet &patterns,
 void addNoNanZeroBasePowSimplify(RewritePatternSet &patterns,
                                  bool allowOnFloatingPointMath,
                                  MLIRContext &context, PatternBenefit benefit);
+void addNoNanCompareAbs(RewritePatternSet &patterns,
+                        bool allowOnFloatingPointMath, MLIRContext &context,
+                        PatternBenefit benefit);
+void addAbsOfExpSimplify(RewritePatternSet &patterns,
+                         bool allowOnFloatingPointMath, MLIRContext &context,
+                         PatternBenefit benefit);
+void addDotGeneralSimplify(RewritePatternSet &patterns,
+                           bool allowOnFloatingPointMath, MLIRContext &context,
+                           PatternBenefit benefit);
+void addNotCompare(RewritePatternSet &patterns, bool allowOnFloatingPointMath,
+                   MLIRContext &context, PatternBenefit benefit);
+void addCommonCompareExpressionRewrite(RewritePatternSet &patterns,
+                                       bool allowOnFloatingPointMath,
+                                       MLIRContext &context,
+                                       PatternBenefit benefit);
+void addSquareAbsSimplify(RewritePatternSet &patterns,
+                          bool allowOnFloatingPointMath, MLIRContext &context,
+                          PatternBenefit benefit);
 void addIotaSimplify(RewritePatternSet &patterns, int64_t maxConstantExpansion,
                      MLIRContext &context, PatternBenefit benefit);
 void addRecognizeFromConstant(RewritePatternSet &patterns, int64_t minFoldSize,
@@ -59,6 +79,8 @@ void addWhileSimplify(RewritePatternSet &patterns, bool hoist_all,
                       MLIRContext &context, PatternBenefit benefit);
 void addWhileLICM(RewritePatternSet &patterns, bool hoist_all,
                   MLIRContext &context, PatternBenefit benefit);
+void addLoopUnswitch(RewritePatternSet &patterns, int64_t maxOpsOutside,
+                     MLIRContext &context, PatternBenefit benefit);
 void addSliceLICM(RewritePatternSet &patterns, bool single_user,
                   MLIRContext &context, PatternBenefit benefit);
 void addDotGeneralLICM(RewritePatternSet &patterns, bool single_user,
@@ -109,6 +131,9 @@ void addConcatenateOpCanon(RewritePatternSet &patterns,
                            PatternBenefit benefit);
 void addTransposeElementwise(RewritePatternSet &patterns, bool onlySingleUser,
                              MLIRContext &context, PatternBenefit benefit);
+void addTransposeElementwiseTranspose(RewritePatternSet &patterns,
+                                      bool allowPartial, MLIRContext &context,
+                                      PatternBenefit benefit);
 void addTransposeLikeBroadcastElementwise(RewritePatternSet &patterns,
                                           bool onlySingleUser,
                                           MLIRContext &context,
@@ -144,3 +169,17 @@ void addMultiRotateLICM(RewritePatternSet &patterns, bool single_user,
                         MLIRContext &context, PatternBenefit benefit);
 
 } // namespace mlir::transform
+
+// Forward declarations for helper function
+namespace mlir {
+class PatternRewriter;
+
+namespace enzymexla {
+class MultiRotateOp;
+} // namespace enzymexla
+
+// Helper function to lower MultiRotateOp into individual RotateOps
+LogicalResult lowerMultiRotateToRotates(enzymexla::MultiRotateOp op,
+                                        PatternRewriter &rewriter);
+
+} // namespace mlir

@@ -45,6 +45,31 @@ struct LUFactorizationOpLowering
   }
 };
 
+struct QRFactorizationOpLowering
+    : public OpRewritePattern<enzymexla::QRFactorizationOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(enzymexla::QRFactorizationOp op,
+                                PatternRewriter &rewriter) const override {
+    OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPoint(op);
+
+    auto geqrfOp = enzymexla::GeqrfOp::create(
+        rewriter, op.getLoc(), op->getResultTypes(), op.getInput());
+    auto R = geqrfOp.getOutput();
+    auto tau = geqrfOp.getTau();
+    auto info = geqrfOp.getInfo();
+
+    auto orgqrOp = enzymexla::OrgqrOp::create(
+        rewriter, op.getLoc(), op->getResult(0).getType(), R, tau);
+    auto Q = orgqrOp.getOutput();
+
+    rewriter.replaceAllOpUsesWith(op, ValueRange{Q, R, info});
+
+    return success();
+  }
+};
+
 struct SVDFactorizationOpLowering
     : public OpRewritePattern<enzymexla::SVDFactorizationOp> {
   std::string backend;
@@ -99,6 +124,20 @@ struct SVDFactorizationOpLowering
   }
 };
 
+struct TridiagonalSolveOpLowering
+    : public OpRewritePattern<enzymexla::TridiagonalSolveOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(enzymexla::TridiagonalSolveOp op,
+                                PatternRewriter &rewriter) const override {
+    auto gtsvOp =
+        enzymexla::GtsvOp::create(rewriter, op.getLoc(), op->getResultTypes(),
+                                  op.getDl(), op.getD(), op.getDu(), op.getB());
+    rewriter.replaceOp(op, gtsvOp);
+    return success();
+  }
+};
+
 struct LowerEnzymeXLALinalgPass
     : public enzyme::impl::LowerEnzymeXLALinalgPassBase<
           LowerEnzymeXLALinalgPass> {
@@ -108,18 +147,21 @@ struct LowerEnzymeXLALinalgPass
     auto context = getOperation()->getContext();
     RewritePatternSet patterns(context);
 
-    patterns.add<LUFactorizationOpLowering>(context);
+    patterns.add<LUFactorizationOpLowering, QRFactorizationOpLowering,
+                 TridiagonalSolveOpLowering>(context);
     patterns.add<SVDFactorizationOpLowering>(backend, context);
 
     GreedyRewriteConfig config;
-    if (failed(applyPatternsAndFoldGreedily(getOperation(), std::move(patterns),
-                                            config))) {
+    config.enableFolding();
+    if (failed(applyPatternsGreedily(getOperation(), std::move(patterns),
+                                     config))) {
       signalPassFailure();
     }
 
     // Verify that all illegal ops have been lowered
     auto walkResult = getOperation()->walk([&](Operation *op) {
-      if (isa<enzymexla::LUFactorizationOp, enzymexla::SVDFactorizationOp>(
+      if (isa<enzymexla::LUFactorizationOp, enzymexla::QRFactorizationOp,
+              enzymexla::SVDFactorizationOp, enzymexla::TridiagonalSolveOp>(
               op)) {
         op->emitError("Failed to lower enzymexla linalg operation");
         return WalkResult::interrupt();

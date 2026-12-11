@@ -11,12 +11,16 @@ http_archive(
 
 load("@platforms//host:extension.bzl", "host_platform_repo")
 
+# 1.9.0 or newer: rules_cc 0.2.20 and up declare bool_flag with a `scope`
+# attribute, which older bazel_skylib does not know. This definition comes
+# before XLA's, and the first one wins, so it has to carry the version XLA
+# expects rather than leaving it to workspace3.bzl.
 http_archive(
     name = "bazel_skylib",
-    sha256 = "bc283cdfcd526a52c3201279cda4bc298652efa898b10b4db0837dc51652756f",
+    sha256 = "3b5b49006181f5f8ff626ef8ddceaa95e9bb8ad294f7b5d7b11ea9f7ddaf8c59",
     urls = [
-        "https://mirror.bazel.build/github.com/bazelbuild/bazel-skylib/releases/download/1.7.1/bazel-skylib-1.7.1.tar.gz",
-        "https://github.com/bazelbuild/bazel-skylib/releases/download/1.7.1/bazel-skylib-1.7.1.tar.gz",
+        "https://mirror.bazel.build/github.com/bazelbuild/bazel-skylib/releases/download/1.9.0/bazel-skylib-1.9.0.tar.gz",
+        "https://github.com/bazelbuild/bazel-skylib/releases/download/1.9.0/bazel-skylib-1.9.0.tar.gz",
     ],
 )
 
@@ -120,11 +124,35 @@ http_archive(
     url = "https://github.com/bazel-contrib/rules_uv/releases/download/v0.89.2/rules_uv-0.89.2.tar.gz",
 )
 
-load("//third_party/ml_toolchain:workspace.bzl", ml_toolchain_workspace = "repo")
+# Required by Perfetto.
+http_archive(
+    name = "rules_android",
+    sha256 = "",
+    strip_prefix = "rules_android-0.7.1",
+    url = "https://github.com/bazelbuild/rules_android/releases/download/v0.7.1/rules_android-v0.7.1.tar.gz",
+)
 
-ml_toolchain_workspace()
+http_archive(
+    name = "perfetto",
+    sha256 = "",
+    strip_prefix = "perfetto-53.0",
+    urls = ["https://github.com/google/perfetto/archive/refs/tags/v53.0.tar.gz"],
+)
+
+http_archive(
+    name = "perfetto_cfg",
+    build_file_content = "exports_files([\"perfetto_cfg.bzl\"])",
+    sha256 = "",
+    strip_prefix = "perfetto-53.0/bazel/standalone",
+    urls = ["https://github.com/google/perfetto/archive/refs/tags/v53.0.tar.gz"],
+)
+
+load("//third_party/xprof:workspace.bzl", xprof_workspace = "repo")
+
+xprof_workspace()
 
 load("//third_party/jax:workspace.bzl", jax_workspace = "repo")
+load("//third_party/ml_toolchain:workspace.bzl", ml_toolchain_workspace = "repo")
 
 jax_workspace()
 
@@ -140,6 +168,20 @@ load("@xla//:workspace3.bzl", "xla_workspace3")
 
 xla_workspace3()
 
+# rules_cc 0.2.20 moved @rules_cc//cc/compiler:compiler behind a repository the
+# module extension sets up, which a WORKSPACE build has to ask for by hand or
+# everything loading @cc_compatibility_proxy fails as undefined. XLA does this
+# in its own WORKSPACE right after rules_cc is available; do the same here.
+load("@rules_cc//cc:extensions.bzl", "compatibility_proxy_repo")
+
+compatibility_proxy_repo()
+
+ml_toolchain_workspace()
+
+load("@rules_ml_toolchain//cc/deps:cc_toolchain_deps.bzl", "cc_toolchain_deps")
+
+cc_toolchain_deps()
+
 load("@xla//third_party/py:python_init_rules.bzl", "python_init_rules")
 
 python_init_rules()
@@ -154,6 +196,7 @@ python_init_repositories(
         "3.11": "//builddeps:requirements_lock_3_11.txt",
         "3.12": "//builddeps:requirements_lock_3_12.txt",
         "3.13": "//builddeps:requirements_lock_3_13.txt",
+        "3.14": "//builddeps:requirements_lock_3_14.txt",
     },
 )
 
@@ -169,19 +212,9 @@ load("@pypi//:requirements.bzl", "install_deps")
 
 install_deps()
 
-load("@jax//third_party/flatbuffers:workspace.bzl", flatbuffers = "repo")
+load("@xla//:workspace2.bzl", "xla_workspace2")
 load("@xla//third_party/llvm:workspace.bzl", llvm = "repo")
 load("//:workspace.bzl", "LLVM_TARGETS")
-
-flatbuffers()
-
-load("@jax//:test_shard_count.bzl", "test_shard_count_repository")
-
-test_shard_count_repository(
-    name = "test_shard_count",
-)
-
-load("@xla//:workspace2.bzl", "xla_workspace2")
 
 xla_workspace2()
 
@@ -201,6 +234,49 @@ xla_workspace1()
 load("@xla//:workspace0.bzl", "xla_workspace0")
 
 xla_workspace0()
+
+load("//third_party/flatbuffers:workspace.bzl", flatbuffers = "repo")
+
+flatbuffers()
+
+load("@jax//third_party/external_deps:workspace.bzl", "external_deps_repository")
+
+external_deps_repository(name = "rocm_external_test_deps")
+
+load("@jax//:test_shard_count.bzl", "test_shard_count_repository")
+
+test_shard_count_repository(
+    name = "test_shard_count",
+)
+
+load("@jax//jaxlib:jax_python_wheel.bzl", "jax_python_wheel_repository")
+
+jax_python_wheel_repository(
+    name = "jax_wheel",
+    version_key = "_version",
+    version_source = "@jax//jax:version.py",
+)
+
+load("@jax_wheel//:wheel.bzl", "WHEEL_VERSION")
+load("@python_version_repo//:py_version.bzl", "HERMETIC_PYTHON_VERSION")
+load("@jax//third_party/rocm_wheels:workspace.bzl", "rocm_wheels_repository")
+
+# Pre-built ROCm wheels from a GitHub release (ROCm/rocm-jax).
+rocm_wheels_repository(
+    name = "rocm_wheels",
+    jaxlib_version = WHEEL_VERSION,
+    python_version = HERMETIC_PYTHON_VERSION,
+    # rocm_version = "7.2.0",  # Optional: pick a specific ROCm version.
+)
+
+# Used for --//jax:build_jaxlib=false (pre-built wheels from GitHub).
+external_deps_repository(
+    name = "rocm_prebuilt_test_deps",
+    deps = [
+        "@rocm_wheels//:rocm_pjrt_py_import",
+        "@rocm_wheels//:rocm_plugin_py_import",
+    ],
+)
 
 load("@jax//jaxlib:jax_python_wheel.bzl", "jax_python_wheel_repository")
 
@@ -226,7 +302,7 @@ python_wheel_version_suffix_repository(
 )
 
 load(
-    "@xla//third_party/gpus/cuda/hermetic:cuda_json_init_repository.bzl",
+    "@rules_ml_toolchain//gpu/cuda:cuda_json_init_repository.bzl",
     "cuda_json_init_repository",
 )
 
@@ -238,13 +314,19 @@ load(
     "CUDNN_REDISTRIBUTIONS",
 )
 load(
-    "@xla//third_party/gpus/cuda/hermetic:cuda_redist_init_repositories.bzl",
+    "@rules_ml_toolchain//gpu/cuda:cuda_redist_init_repositories.bzl",
     "cuda_redist_init_repositories",
     "cudnn_redist_init_repository",
 )
+load(
+    "@rules_ml_toolchain//gpu/cuda:cuda_redist_versions.bzl",
+    "REDIST_VERSIONS_TO_BUILD_TEMPLATES",
+)
+load("@xla//third_party/cccl:workspace.bzl", "CCCL_3_2_0_DIST_DICT", "CCCL_GITHUB_VERSIONS_TO_BUILD_TEMPLATES")
 
 cuda_redist_init_repositories(
-    cuda_redistributions = CUDA_REDISTRIBUTIONS,
+    cuda_redistributions = CUDA_REDISTRIBUTIONS | CCCL_3_2_0_DIST_DICT,
+    redist_versions_to_build_templates = REDIST_VERSIONS_TO_BUILD_TEMPLATES | CCCL_GITHUB_VERSIONS_TO_BUILD_TEMPLATES,
 )
 
 cudnn_redist_init_repository(
@@ -252,32 +334,62 @@ cudnn_redist_init_repository(
 )
 
 load(
-    "@xla//third_party/gpus/cuda/hermetic:cuda_configure.bzl",
+    "@rules_ml_toolchain//gpu/cuda:cuda_configure.bzl",
     "cuda_configure",
 )
 
 cuda_configure(name = "local_config_cuda")
 
 load(
-    "@xla//third_party/nccl/hermetic:nccl_redist_init_repository.bzl",
+    "@rules_ml_toolchain//gpu/nccl:nccl_redist_init_repository.bzl",
     "nccl_redist_init_repository",
 )
 
 nccl_redist_init_repository()
 
 load(
-    "@xla//third_party/nccl/hermetic:nccl_configure.bzl",
+    "@rules_ml_toolchain//gpu/nccl:nccl_configure.bzl",
     "nccl_configure",
 )
 
 nccl_configure(name = "local_config_nccl")
 
+load(
+    "@rules_ml_toolchain//gpu/nvshmem:nvshmem_json_init_repository.bzl",
+    "nvshmem_json_init_repository",
+)
+
+nvshmem_json_init_repository()
+
+load(
+    "@nvshmem_redist_json//:distributions.bzl",
+    "NVSHMEM_REDISTRIBUTIONS",
+)
+load(
+    "@rules_ml_toolchain//gpu/nvshmem:nvshmem_redist_init_repository.bzl",
+    "nvshmem_redist_init_repository",
+)
+
+nvshmem_redist_init_repository(
+    nvshmem_redistributions = NVSHMEM_REDISTRIBUTIONS,
+)
+
+load("//third_party/cuda_tile:workspace.bzl", cuda_tile_workspace = "repo")
 load("//third_party/enzyme:workspace.bzl", enzyme_workspace = "repo")
 
-# add support for generating compile_commands
-load("//third_party/hedron_compile_commands:workspace.bzl", hedron_compile_commands_workspace = "repo")
-
 enzyme_workspace()
+
+cuda_tile_workspace()
+
+load("@xla//third_party/mpitrampoline:workspace.bzl", mpitrampoline_workspace = "repo")
+
+mpitrampoline_workspace()
+
+# add support for generating compile_commands
+load(
+    "@enzyme//third_party/hedron_compile_commands:workspace.bzl",
+    hedron_compile_commands_workspace = "repo",
+)
 
 hedron_compile_commands_workspace()
 
@@ -293,3 +405,7 @@ hedron_compile_commands_setup_transitive()
 hedron_compile_commands_setup_transitive_transitive()
 
 hedron_compile_commands_setup_transitive_transitive_transitive()
+
+load("//third_party/z3:workspace.bzl", z3_workspace = "repo")
+
+z3_workspace()

@@ -53,76 +53,81 @@ module {
   }
 }
 
-// CHECK:  llvm.func local_unnamed_addr @main() -> (i32 {llvm.noundef}) attributes {dso_local, passthrough = ["mustprogress", "norecurse", ["min-legal-vector-width", "0"], ["no-trapping-math", "true"], ["stack-protector-buffer-size", "8"], ["target-cpu", "x86-64"]], target_cpu = "x86-64", target_features = #llvm.target_features<["+cmov", "+cx8", "+fxsr", "+mmx", "+sse", "+sse2", "+x87"]>, tune_cpu = "generic", uwtable_kind = #llvm.uwtableKind<async>} {
-// CHECK-NEXT:    %0 = llvm.mlir.constant(2 : i32) : i32
-// CHECK-NEXT:    %1 = llvm.mlir.constant(2 : i64) : i64
-// CHECK-NEXT:    %2 = llvm.mlir.addressof @xlamod : !llvm.ptr
-// CHECK-NEXT:    %3 = llvm.mlir.constant(1 : i32) : i32
-// CHECK-NEXT:    %4 = llvm.mlir.addressof @__reactant_xla_data : !llvm.ptr
-// CHECK-NEXT:    %5 = llvm.mlir.constant(12 : i64) : i64
-// CHECK-NEXT:    %6 = llvm.mlir.constant(1 : i64) : i64
-// CHECK-NEXT:    %7 = llvm.mlir.constant(8 : index) : i64
-// CHECK-NEXT:    %8 = llvm.mlir.constant(1.400000e+00 : f64) : f64
-// CHECK-NEXT:    %9 = llvm.mlir.constant(0.000000e+00 : f64) : f64
-// CHECK-NEXT:    %10 = llvm.mlir.constant(1.000000e+00 : f64) : f64
-// CHECK-NEXT:    %11 = llvm.mlir.addressof @".str" : !llvm.ptr
-// CHECK-NEXT:    %12 = llvm.mlir.constant(0 : i32) : i32
-// CHECK-NEXT:    %13 = llvm.mlir.constant(1 : index) : i64
-// CHECK-NEXT:    %14 = llvm.alloca %13 x f64 : (i64) -> !llvm.ptr
-// CHECK-NEXT:    %15 = llvm.alloca %13 x f64 : (i64) -> !llvm.ptr
-// CHECK-NEXT:    %16 = llvm.alloca %13 x f64 : (i64) -> !llvm.ptr
-// CHECK-NEXT:    %17 = llvm.alloca %13 x f64 : (i64) -> !llvm.ptr
-// CHECK-NEXT:    %18 = llvm.alloca %6 x !llvm.array<1 x i64> : (i64) -> !llvm.ptr
-// CHECK-NEXT:    %19 = llvm.getelementptr %18[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<1 x i64>
-// CHECK-NEXT:    llvm.store %6, %19 : i64, !llvm.ptr
-// CHECK-NEXT:    %20 = llvm.call @reactantXLAMalloc(%4, %5, %6, %18) : (!llvm.ptr, i64, i64, !llvm.ptr) -> !llvm.ptr
-// CHECK-NEXT:    %21 = llvm.addrspacecast %20 : !llvm.ptr to !llvm.ptr<1>
-// CHECK-NEXT:    %22 = llvm.alloca %6 x !llvm.array<1 x i64> : (i64) -> !llvm.ptr
-// CHECK-NEXT:    %23 = llvm.getelementptr %22[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<1 x i64>
-// CHECK-NEXT:    llvm.store %6, %23 : i64, !llvm.ptr
-// CHECK-NEXT:    %24 = llvm.call @reactantXLAMalloc(%4, %5, %6, %22) : (!llvm.ptr, i64, i64, !llvm.ptr) -> !llvm.ptr
-// CHECK-NEXT:    %25 = llvm.alloca %6 x !llvm.array<1 x i64> : (i64) -> !llvm.ptr
-// CHECK-NEXT:    %26 = llvm.getelementptr %25[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<1 x i64>
-// CHECK-NEXT:    llvm.store %6, %26 : i64, !llvm.ptr
-// CHECK-NEXT:    %27 = llvm.call @reactantXLAMalloc(%4, %5, %6, %25) : (!llvm.ptr, i64, i64, !llvm.ptr) -> !llvm.ptr
-// CHECK-NEXT:    %28 = llvm.addrspacecast %27 : !llvm.ptr to !llvm.ptr<1>
-// CHECK-NEXT:    %29 = llvm.alloca %6 x !llvm.array<1 x i64> : (i64) -> !llvm.ptr
-// CHECK-NEXT:    %30 = llvm.getelementptr %29[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<1 x i64>
-// CHECK-NEXT:    llvm.store %6, %30 : i64, !llvm.ptr
-// CHECK-NEXT:    %31 = llvm.call @reactantXLAMalloc(%4, %5, %6, %29) : (!llvm.ptr, i64, i64, !llvm.ptr) -> !llvm.ptr
-// CHECK-NEXT:    llvm.store %8, %14 : f64, !llvm.ptr
-// CHECK-NEXT:    llvm.store %9, %15 : f64, !llvm.ptr
-// CHECK-NEXT:    llvm.store %10, %16 : f64, !llvm.ptr
-// CHECK-NEXT:    llvm.store %10, %17 : f64, !llvm.ptr
-// CHECK-NEXT:    llvm.call @reactantXLAMemcpy(%4, %20, %14, %7, %3) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
-// CHECK-NEXT:    llvm.call @reactantXLAMemcpy(%4, %24, %15, %7, %3) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
-// CHECK-NEXT:    llvm.call @reactantXLAMemcpy(%4, %27, %16, %7, %3) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
-// CHECK-NEXT:    llvm.call @reactantXLAMemcpy(%4, %31, %17, %7, %3) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
-// CHECK-NEXT:    %32 = llvm.getelementptr %2[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<574 x i8>
-// CHECK-NEXT:    %33 = llvm.alloca %6 x !llvm.array<2 x i64> : (i64) -> !llvm.ptr
-// CHECK-NEXT:    %34 = llvm.getelementptr %33[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<2 x i64>
-// CHECK-NEXT:    llvm.store %21, %34 : !llvm.ptr<1>, !llvm.ptr
-// CHECK-NEXT:    %35 = llvm.getelementptr %33[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<2 x i64>
-// CHECK-NEXT:    llvm.store %28, %35 : !llvm.ptr<1>, !llvm.ptr
-// CHECK-NEXT:    llvm.call @reactantXLAExec(%4, %32, %1, %33) vararg(!llvm.func<void (ptr, ptr, i64, ptr, ...)>) : (!llvm.ptr, !llvm.ptr, i64, !llvm.ptr) -> ()
-// CHECK-NEXT:    llvm.call @reactantXLAMemcpy(%4, %14, %20, %7, %0) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
-// CHECK-NEXT:    llvm.call @reactantXLAMemcpy(%4, %15, %24, %7, %0) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
-// CHECK-NEXT:    llvm.call @reactantXLAMemcpy(%4, %16, %27, %7, %0) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
-// CHECK-NEXT:    llvm.call @reactantXLAMemcpy(%4, %17, %31, %7, %0) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
-// CHECK-NEXT:    %36 = llvm.load %14 : !llvm.ptr -> f64
-// CHECK-NEXT:    %37 = llvm.load %16 : !llvm.ptr -> f64
-// CHECK-NEXT:    %38 = llvm.call @printf(%11, %36, %37) vararg(!llvm.func<i32 (ptr, ...)>) {no_unwind} : (!llvm.ptr {llvm.dereferenceable = 1 : i64, llvm.nonnull, llvm.noundef}, f64 {llvm.noundef}, f64 {llvm.noundef}) -> i32
-// CHECK-NEXT:    %39 = llvm.load %15 : !llvm.ptr -> f64
-// CHECK-NEXT:    %40 = llvm.load %17 : !llvm.ptr -> f64
-// CHECK-NEXT:    %41 = llvm.call @printf(%11, %39, %40) vararg(!llvm.func<i32 (ptr, ...)>) {no_unwind} : (!llvm.ptr {llvm.dereferenceable = 1 : i64, llvm.nonnull, llvm.noundef}, f64 {llvm.noundef}, f64 {llvm.noundef}) -> i32
-// CHECK-NEXT:    llvm.return %12 : i32
-// CHECK-NEXT:  }
+// CHECK:   llvm.func local_unnamed_addr @main() -> (i32 {llvm.noundef}) attributes {dso_local, passthrough = ["mustprogress", "norecurse", ["min-legal-vector-width", "0"], ["no-trapping-math", "true"], ["stack-protector-buffer-size", "8"], ["target-cpu", "x86-64"]], target_cpu = "x86-64", target_features = #llvm.target_features<["+cmov", "+cx8", "+fxsr", "+mmx", "+sse", "+sse2", "+x87"]>, tune_cpu = "generic", uwtable_kind = #llvm.uwtableKind<async>} {
+// CHECK-NEXT:      %0 = llvm.mlir.constant(2 : i32) : i32
+// CHECK-NEXT:      %1 = llvm.mlir.constant(2 : i64) : i64
+// CHECK-NEXT:      %2 = llvm.mlir.addressof @[[MOD:xlamod\$[0-9a-f]+]] : !llvm.ptr
+// CHECK-NEXT:      %3 = llvm.mlir.constant(1 : i32) : i32
+// CHECK-NEXT:      %4 = llvm.mlir.addressof @__reactant_xla_data : !llvm.ptr
+// CHECK-NEXT:      %5 = llvm.mlir.constant(12 : i64) : i64
+// CHECK-NEXT:      %6 = llvm.mlir.zero : !llvm.ptr
+// CHECK-NEXT:      %7 = llvm.mlir.constant(0 : i32) : i32
+// CHECK-NEXT:      %8 = llvm.mlir.addressof @".str" : !llvm.ptr
+// CHECK-NEXT:      %9 = llvm.mlir.constant(1.000000e+00 : f64) : f64
+// CHECK-NEXT:      %10 = llvm.mlir.constant(0.000000e+00 : f64) : f64
+// CHECK-NEXT:      %11 = llvm.mlir.constant(1.400000e+00 : f64) : f64
+// CHECK-NEXT:      %12 = llvm.mlir.constant(8 : i64) : i64
+// CHECK-NEXT:      %13 = llvm.mlir.constant(0 : i64) : i64
+// CHECK-NEXT:      %14 = llvm.mlir.constant(1 : i64) : i64
+// CHECK-NEXT:      %15 = llvm.alloca %14 x !llvm.array<2 x i64> : (i64) -> !llvm.ptr
+// CHECK-NEXT:      %16 = llvm.alloca %14 x !llvm.array<1 x i64> : (i64) -> !llvm.ptr
+// CHECK-NEXT:      %17 = llvm.alloca %14 x !llvm.array<1 x i64> : (i64) -> !llvm.ptr
+// CHECK-NEXT:      %18 = llvm.alloca %14 x !llvm.array<1 x i64> : (i64) -> !llvm.ptr
+// CHECK-NEXT:      %19 = llvm.alloca %14 x !llvm.array<1 x i64> : (i64) -> !llvm.ptr
+// CHECK-NEXT:      %20 = llvm.alloca %14 x f64 : (i64) -> !llvm.ptr
+// CHECK-NEXT:      %21 = llvm.alloca %14 x f64 : (i64) -> !llvm.ptr
+// CHECK-NEXT:      %22 = llvm.alloca %14 x f64 : (i64) -> !llvm.ptr
+// CHECK-NEXT:      %23 = llvm.alloca %14 x f64 : (i64) -> !llvm.ptr
+// CHECK-NEXT:      %24 = llvm.getelementptr %19[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<1 x i64>
+// CHECK-NEXT:      llvm.store %14, %24 : i64, !llvm.ptr
+// CHECK-NEXT:      %25 = llvm.call @reactantXLAMalloc(%4, %5, %14, %19) : (!llvm.ptr, i64, i64, !llvm.ptr) -> !llvm.ptr
+// CHECK-NEXT:      %26 = llvm.addrspacecast %25 : !llvm.ptr to !llvm.ptr<1>
+// CHECK-NEXT:      %27 = llvm.getelementptr %18[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<1 x i64>
+// CHECK-NEXT:      llvm.store %14, %27 : i64, !llvm.ptr
+// CHECK-NEXT:      %28 = llvm.call @reactantXLAMalloc(%4, %5, %14, %18) : (!llvm.ptr, i64, i64, !llvm.ptr) -> !llvm.ptr
+// CHECK-NEXT:      %29 = llvm.getelementptr %17[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<1 x i64>
+// CHECK-NEXT:      llvm.store %14, %29 : i64, !llvm.ptr
+// CHECK-NEXT:      %30 = llvm.call @reactantXLAMalloc(%4, %5, %14, %17) : (!llvm.ptr, i64, i64, !llvm.ptr) -> !llvm.ptr
+// CHECK-NEXT:      %31 = llvm.addrspacecast %30 : !llvm.ptr to !llvm.ptr<1>
+// CHECK-NEXT:      %32 = llvm.getelementptr %16[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<1 x i64>
+// CHECK-NEXT:      llvm.store %14, %32 : i64, !llvm.ptr
+// CHECK-NEXT:      %33 = llvm.call @reactantXLAMalloc(%4, %5, %14, %16) : (!llvm.ptr, i64, i64, !llvm.ptr) -> !llvm.ptr
+// CHECK-NEXT:      llvm.store %11, %20 : f64, !llvm.ptr
+// CHECK-NEXT:      llvm.store %10, %21 : f64, !llvm.ptr
+// CHECK-NEXT:      llvm.store %9, %22 : f64, !llvm.ptr
+// CHECK-NEXT:      llvm.store %9, %23 : f64, !llvm.ptr
+// CHECK-NEXT:      llvm.call @reactantXLAMemcpy(%4, %25, %20, %12, %3) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
+// CHECK-NEXT:      llvm.call @reactantXLAMemcpy(%4, %28, %21, %12, %3) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
+// CHECK-NEXT:      llvm.call @reactantXLAMemcpy(%4, %30, %22, %12, %3) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
+// CHECK-NEXT:      llvm.call @reactantXLAMemcpy(%4, %33, %23, %12, %3) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
+// CHECK-NEXT:      %34 = llvm.getelementptr %2[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<583 x i8>
+// CHECK-NEXT:      %35 = llvm.getelementptr %15[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<2 x i64>
+// CHECK-NEXT:      llvm.store %26, %35 : !llvm.ptr<1>, !llvm.ptr
+// CHECK-NEXT:      %36 = llvm.getelementptr %15[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<2 x i64>
+// CHECK-NEXT:      llvm.store %31, %36 : !llvm.ptr<1>, !llvm.ptr
+// CHECK-NEXT:      llvm.call @reactantXLAExec(%4, %34, %1, %15, %13, %6) vararg(!llvm.func<void (ptr, ptr, i64, ptr, i64, ptr, ...)>) : (!llvm.ptr, !llvm.ptr, i64, !llvm.ptr, i64, !llvm.ptr) -> ()
+// CHECK-NEXT:      %37 = llvm.mlir.zero : i32
+// CHECK-NEXT:      llvm.call @reactantXLAMemcpy(%4, %20, %25, %12, %0) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
+// CHECK-NEXT:      llvm.call @reactantXLAMemcpy(%4, %21, %28, %12, %0) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
+// CHECK-NEXT:      llvm.call @reactantXLAMemcpy(%4, %22, %30, %12, %0) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
+// CHECK-NEXT:      llvm.call @reactantXLAMemcpy(%4, %23, %33, %12, %0) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i32) -> ()
+// CHECK-NEXT:      %38 = llvm.load %20 : !llvm.ptr -> f64
+// CHECK-NEXT:      %39 = llvm.load %22 : !llvm.ptr -> f64
+// CHECK-NEXT:      %40 = llvm.call @printf(%8, %38, %39) vararg(!llvm.func<i32 (ptr, ...)>) {no_unwind} : (!llvm.ptr {llvm.dereferenceable = 1 : i64, llvm.nonnull, llvm.noundef}, f64 {llvm.noundef}, f64 {llvm.noundef}) -> i32
+// CHECK-NEXT:      %41 = llvm.load %21 : !llvm.ptr -> f64
+// CHECK-NEXT:      %42 = llvm.load %23 : !llvm.ptr -> f64
+// CHECK-NEXT:      %43 = llvm.call @printf(%8, %41, %42) vararg(!llvm.func<i32 (ptr, ...)>) {no_unwind} : (!llvm.ptr {llvm.dereferenceable = 1 : i64, llvm.nonnull, llvm.noundef}, f64 {llvm.noundef}, f64 {llvm.noundef}) -> i32
+// CHECK-NEXT:      llvm.return %7 : i32
+// CHECK-NEXT:    }
+
 // CHECK:  llvm.func local_unnamed_addr @printf(!llvm.ptr {llvm.nocapture, llvm.noundef, llvm.readonly}, ...) -> (i32 {llvm.noundef}) attributes {no_unwind, passthrough = ["nofree", ["no-trapping-math", "true"], ["stack-protector-buffer-size", "8"], ["target-cpu", "x86-64"]], sym_visibility = "private", target_cpu = "x86-64", target_features = #llvm.target_features<["+cmov", "+cx8", "+fxsr", "+mmx", "+sse", "+sse2", "+x87"]>}
 // CHECK-NEXT:  llvm.func linkonce @__reactant_xla_init() {
-// CHECK-NEXT:    %0 = llvm.mlir.addressof @__reactant_xla_data : !llvm.ptr
-// CHECK-NEXT:    %1 = llvm.mlir.addressof @xlabackend : !llvm.ptr
-// CHECK-NEXT:    %2 = llvm.getelementptr %1[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<8 x i8>
-// CHECK-NEXT:    llvm.call @reactantXLAInit(%0, %2) : (!llvm.ptr, !llvm.ptr) -> ()
+// CHECK-NEXT:    %0 = llvm.mlir.addressof @__reactant_xla_deinit : !llvm.ptr
+// CHECK-NEXT:    %1 = llvm.mlir.addressof @__reactant_xla_data : !llvm.ptr
+// CHECK-NEXT:    %2 = llvm.mlir.addressof @xlabackend : !llvm.ptr
+// CHECK-NEXT:    %3 = llvm.getelementptr %2[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.array<8 x i8>
+// CHECK-NEXT:    llvm.call @reactantXLAInit(%1, %3) : (!llvm.ptr, !llvm.ptr) -> ()
+// CHECK-NEXT:    %4 = llvm.call @atexit(%0) : (!llvm.ptr) -> i32
 // CHECK-NEXT:    llvm.return
 // CHECK-NEXT:  }
 // CHECK:  llvm.func linkonce @__reactant_xla_deinit() {
@@ -130,6 +135,7 @@ module {
 // CHECK-NEXT:    llvm.call @reactantXLADeInit(%0) : (!llvm.ptr) -> ()
 // CHECK-NEXT:    llvm.return
 // CHECK-NEXT:  }
-// CHECK:  llvm.mlir.global_ctors ctors = [@__reactant_xla_init], priorities = [65535 : i32], data = [#llvm.zero]
-// CHECK:  llvm.mlir.global_dtors dtors = [@__reactant_xla_deinit], priorities = [65535 : i32], data = [#llvm.zero]
+// CHECK:  llvm.mlir.global_ctors ctors = [@__reactant_xla_init], priorities = [65534 : i32], data = [#llvm.zero]
+// The teardown runs from atexit, not from the global destructors.
+// CHECK-NOT:  llvm.mlir.global_dtors
 // CHECK:  llvm.mlir.global linkonce @__reactant_xla_data() {addr_space = 0 : i32, alignment = 8 : i64} : !llvm.ptr

@@ -11,7 +11,9 @@
 
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Support/LogicalResult.h"
 
 using namespace mlir;
@@ -44,6 +46,48 @@ inline mlir::TensorType applyBatchSizes(mlir::Type Ty,
   shape.append(T.getShape().begin(), T.getShape().end());
   auto T2 = T.clone(shape);
   return T2;
+}
+
+// Returns true if `batched` provably holds the same value in every batch
+// element.
+inline bool isBatchInvariant(Value batched, ArrayRef<int64_t> batchSizes) {
+  SplatElementsAttr splat;
+  if (matchPattern(batched, m_Constant(&splat)))
+    return true;
+
+  Operation *def = batched.getDefiningOp();
+  if (def && def->hasTrait<OpTrait::Elementwise>() &&
+      def->getNumResults() == 1 && isMemoryEffectFree(def))
+    return llvm::all_of(def->getOperands(), [&](Value operand) {
+      return isBatchInvariant(operand, batchSizes);
+    });
+
+  auto bcast = dyn_cast_or_null<stablehlo::BroadcastInDimOp>(def);
+  if (!bcast)
+    return false;
+
+  // `broadcast_dimensions` maps operand dimensions onto result dimensions. If
+  // no batch dimension is mapped onto, every batch dimension is an expanded
+  // (broadcast) dimension and the value does not vary across the batch.
+  for (int64_t dim : bcast.getBroadcastDimensions())
+    if (dim < (int64_t)batchSizes.size())
+      return false;
+  return true;
+}
+
+// Returns the first element along the batch dimensions of `batched`, as a
+// value of type `ty`. This is the value held by every batch element if
+// `batched` is batch invariant.
+inline Value getFirstBatchElement(OpBuilder &builder, Location loc,
+                                  Value batched, RankedTensorType ty,
+                                  ArrayRef<int64_t> batchSizes) {
+  SmallVector<int64_t> starts(batchSizes.size() + ty.getRank(), 0);
+  SmallVector<int64_t> limits(batchSizes.size(), 1);
+  llvm::append_range(limits, ty.getShape());
+  SmallVector<int64_t> strides(starts.size(), 1);
+  auto slice = stablehlo::SliceOp::create(builder, loc, batched, starts, limits,
+                                          strides);
+  return stablehlo::ReshapeOp::create(builder, loc, ty, slice);
 }
 
 inline void getAllReferences(SmallVector<Value> &refs, Operation *op,
@@ -156,7 +200,8 @@ inline LogicalResult genericCreateBatch(Operation *src, OpBuilder &builder,
     SmallVector<int64_t> shape(batchSizes.begin(), batchSizes.end());
     shape.append(Ty.getShape().begin(), Ty.getShape().end());
     auto T2 = cast<AutoDiffTypeInterface>(Ty.clone(shape));
-    auto defaultValue = T2.createNullValue(builder, src->getLoc());
+    auto defaultValue = stablehlo::ConstantOp::create(
+        builder, src->getLoc(), cast<ElementsAttr>(T2.createNullAttr()));
     mapper.map(res, defaultValue);
     whileOperands.push_back(defaultValue);
   }
@@ -213,12 +258,13 @@ inline LogicalResult genericCreateBatch(Operation *src, OpBuilder &builder,
 
     for (int d = 0; d < ndims; ++d) {
       // auto idx = (i / batchStrides[d]) % batchSizes[d];
-      auto idx = RemOp::create(
-          bodyBuilder, src->getLoc(),
-          DivOp::create(bodyBuilder, src->getLoc(), whileBody->getArgument(0),
-                        details::makeI64Constant(src->getLoc(), bodyBuilder,
-                                                 batchStrides[d])),
-          details::makeI64Constant(src->getLoc(), bodyBuilder, batchSizes[d]));
+      Value stride =
+          details::makeI64Constant(src->getLoc(), bodyBuilder, batchStrides[d]);
+      Value quotient = DivOp::create(bodyBuilder, src->getLoc(),
+                                     whileBody->getArgument(0), stride);
+      Value size =
+          details::makeI64Constant(src->getLoc(), bodyBuilder, batchSizes[d]);
+      auto idx = RemOp::create(bodyBuilder, src->getLoc(), quotient, size);
 
       startIndices.push_back(idx);
     }
@@ -292,5 +338,44 @@ struct SHLOGenericBatchOpInterface
                             IRMapping &mapper,
                             ArrayRef<int64_t> batchSizes) const {
     return genericCreateBatch(src, builder, mapper, batchSizes);
+  }
+};
+
+template <typename OpTy>
+struct HLOConstantOpBatchInterface
+    : public BatchOpInterface::ExternalModel<HLOConstantOpBatchInterface<OpTy>,
+                                             OpTy> {
+
+  mlir::LogicalResult createBatch(Operation *src, OpBuilder &builder,
+                                  IRMapping &mapper,
+                                  ArrayRef<int64_t> batchSizes) const {
+    auto constOp = cast<OpTy>(src);
+
+    auto T = cast<TensorType>(constOp.getType());
+    SmallVector<int64_t> shape(batchSizes.begin(), batchSizes.end());
+    shape.append(T.getShape().begin(), T.getShape().end());
+    auto Ty = T.clone(shape);
+
+    // If splatted attr then we can easily batch it
+    auto eattr = cast<DenseElementsAttr>(constOp.getValue());
+    if (eattr.isSplat()) {
+      auto splatAttr = cast<SplatElementsAttr>(constOp.getValue());
+      auto newSplattedConstOp = OpTy::create(
+          builder, constOp->getLoc(), Ty,
+          cast<ElementsAttr>(splatAttr.resizeSplat(cast<ShapedType>(Ty))));
+      mapper.map(src->getResult(0), newSplattedConstOp->getResult(0));
+      return success();
+    }
+
+    // otherwise do a broadcast in dim
+    SmallVector<int64_t> mapping(T.getShape().size());
+    std::iota(mapping.begin(), mapping.end(), batchSizes.size());
+
+    auto constOpCloned = builder.clone(*constOp);
+    auto bcastOp = BroadcastInDimOp::create(
+        builder, src->getLoc(), Ty, constOpCloned->getResult(0),
+        builder.getDenseI64ArrayAttr(mapping));
+    mapper.map(src->getResult(0), bcastOp->getResult(0));
+    return success();
   }
 };

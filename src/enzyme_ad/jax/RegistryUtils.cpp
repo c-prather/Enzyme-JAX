@@ -7,7 +7,9 @@
 #include "src/enzyme_ad/jax/Implementations/XLADerivatives.h"
 
 #include "Dialect/Dialect.h"
+#include "Dialect/LLVMExt/LLVMExt.h"
 #include "Enzyme/MLIR/Dialect/Dialect.h"
+#include "Enzyme/MLIR/Dialect/Impulse/Impulse.h"
 #include "Enzyme/MLIR/Dialect/Ops.h"
 #include "Enzyme/MLIR/Implementations/CoreDialectsAutoDiffImplementations.h"
 #include "Enzyme/MLIR/Passes/Passes.h"
@@ -41,7 +43,9 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
+#include "mlir/Dialect/GPU/Transforms/NVVM/Passes.h"
 #include "mlir/Dialect/GPU/Transforms/Passes.h"
+#include "mlir/Dialect/GPU/Transforms/ROCDL/Passes.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/NVVMDialect.h"
 #include "mlir/Dialect/LLVMIR/ROCDLDialect.h"
@@ -59,11 +63,15 @@
 #include "mlir/Dialect/Transform/IR/TransformDialect.h"
 #include "mlir/Dialect/Transform/Transforms/Passes.h"
 
+#include "mlir/Dialect/PDL/IR/PDL.h"
+
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Pass/PassRegistry.h"
 #include "mlir/Target/LLVM/NVVM/Target.h"
+#include "mlir/Target/LLVM/NVVM/Utils.h"
 #include "mlir/Target/LLVM/ROCDL/Target.h"
+#include "mlir/Target/LLVM/ROCDL/Utils.h"
 
 #include "mlir/Target/LLVMIR/Dialect/Builtin/BuiltinToLLVMIRTranslation.h"
 #include "mlir/Target/LLVMIR/Dialect/GPU/GPUToLLVMIRTranslation.h"
@@ -75,7 +83,6 @@
 #include "stablehlo/conversions/tosa/transforms/Passes.h"
 #include "stablehlo/dialect/ChloOps.h"
 #include "stablehlo/dialect/StablehloOps.h"
-#include "stablehlo/tests/CheckOps.h"
 #include "stablehlo/transforms/Passes.h"
 #include "stablehlo/transforms/optimization/Passes.h"
 #include "xla/mlir_hlo/mhlo/IR/hlo_ops.h"
@@ -89,12 +96,20 @@
 #include "mlir/Target/LLVMIR/Dialect/ROCDL/ROCDLToLLVMIRTranslation.h"
 
 #include "src/enzyme_ad/jax/Dialect/Ops.h"
+#include "src/enzyme_ad/jax/Passes/Comm/Passes.h"
 #include "src/enzyme_ad/jax/Passes/Passes.h"
+#include "src/enzyme_ad/jax/Passes/Perfify/Passes.h"
+#include "src/enzyme_ad/jax/Passes/Tessera/Passes.h"
 
+#include "src/enzyme_ad/jax/Dialect/Comm/Dialect.h"
 #include "src/enzyme_ad/jax/Dialect/Distributed/Dialect.h"
-#include "src/enzyme_ad/jax/Dialect/Perfify/Dialect.h"
+
+#include "src/enzyme_ad/jax/Dialect/CudaTileExt/Dialect.h"
+#include "src/enzyme_ad/jax/Dialect/MosaicExt/Dialect.h"
 #include "src/enzyme_ad/jax/Dialect/Tessera/Dialect.h"
 #include "src/enzyme_ad/jax/Dialect/TritonExt/Dialect.h"
+#include "xla/mosaic/dialect/tpu/tpu_dialect.h"
+#include "xla/mosaic/dialect/tpu/transforms/serde.h"
 
 #include "shardy/dialect/sdy/ir/dialect.h"
 #include "shardy/dialect/sdy/ir/utils.h"
@@ -109,6 +124,11 @@
 #include "xla/service/spmd/shardy/stablehlo_round_trip/stablehlo_export.h"
 #include "xla/service/spmd/shardy/stablehlo_round_trip/stablehlo_import.h"
 
+#ifndef ENZYME_JAX_ENABLE_TRITON
+#define ENZYME_JAX_ENABLE_TRITON 1
+#endif
+
+#if ENZYME_JAX_ENABLE_TRITON
 #include "nvidia/include/NVGPUToLLVM/Passes.h"
 #include "nvidia/include/TritonNVIDIAGPUToLLVM/Passes.h"
 #include "triton/Conversion/TritonGPUToLLVM/Passes.h"
@@ -120,6 +140,17 @@
 #include "triton/Dialect/TritonNvidiaGPU/IR/Dialect.h"
 #include "triton/Dialect/TritonNvidiaGPU/Transforms/Passes.h"
 #include "triton/Target/LLVMIR/Passes.h"
+#endif
+
+#ifndef ENZYME_JAX_ENABLE_Z3
+#define ENZYME_JAX_ENABLE_Z3 1
+#endif
+
+#if ENZYME_JAX_ENABLE_Z3
+#include "src/enzyme_ad/jax/Dialect/Perfify/Dialect.h"
+#endif
+#include "cuda_tile/Dialect/CudaTile/IR/Dialect.h"
+#include "cuda_tile/Dialect/CudaTile/Transforms/Passes.h"
 
 #include "src/enzyme_ad/jax/TransformOps/TransformOps.h"
 
@@ -152,6 +183,17 @@ struct UpdateWithoutCornersOpShardingInterface
     : public mlir::sdy::ShardingRuleOpInterface::ExternalModel<
           PermuteOperandOpInterface<enzymexla::UpdateWithoutCornersOp>,
           enzymexla::UpdateWithoutCornersOp> {
+  mlir::sdy::OpShardingRuleAttr getShardingRule(mlir::Operation *op) const {
+    return sdy::OpShardingRuleBuilder(op)
+        .addPointwise(sdy::getTensorShape(op->getResult(0)))
+        .build();
+  }
+};
+
+template <typename T>
+struct PointwiseShardingInterface
+    : public mlir::sdy::ShardingRuleOpInterface::ExternalModel<
+          PointwiseShardingInterface<T>, T> {
   mlir::sdy::OpShardingRuleAttr getShardingRule(mlir::Operation *op) const {
     return sdy::OpShardingRuleBuilder(op)
         .addPointwise(sdy::getTensorShape(op->getResult(0)))
@@ -196,6 +238,11 @@ void prepareRegistry(mlir::DialectRegistry &registry) {
         enzymexla::RotateOp::attachInterface<
             PermuteOperandOpInterface<enzymexla::RotateOp>>(*ctx);
       });
+
+  registry.addExtension(+[](mlir::MLIRContext *ctx, chlo::ChloDialect *) {
+    chlo::ConjOp::attachInterface<PointwiseShardingInterface<chlo::ConjOp>>(
+        *ctx);
+  });
 }
 
 void registerDialects(mlir::DialectRegistry &registry) {
@@ -218,26 +265,35 @@ void registerDialects(mlir::DialectRegistry &registry) {
   registry.insert<mlir::DLTIDialect>();
   registry.insert<mlir::mhlo::MhloDialect>();
   registry.insert<mlir::stablehlo::StablehloDialect>();
-  registry.insert<mlir::stablehlo::check::CheckDialect>();
   registry.insert<mlir::chlo::ChloDialect>();
   registry.insert<mlir::vector::VectorDialect>();
-  // FIXME: add once https://github.com/triton-lang/triton/issues/8348 is fixed
-  // upstream
-  // registry.insert<mlir::nvgpu::NVGPUDialect>();
+  registry.insert<mlir::nvgpu::NVGPUDialect>();
   registry.insert<mlir::transform::TransformDialect>();
+  registry.insert<mlir::pdl::PDLDialect>();
   registry.insert<mlir::ub::UBDialect>();
   registry.insert<mlir::sparse_tensor::SparseTensorDialect>();
   registry.insert<mlir::enzyme::EnzymeDialect>();
+  registry.insert<mlir::impulse::ImpulseDialect>();
+  registry.insert<mlir::enzyme::llvm_ext::LLVMExtDialect>();
   registry.insert<mlir::enzymexla::EnzymeXLADialect>();
+  registry.insert<mlir::comm::CommDialect>();
   registry.insert<mlir::enzyme::distributed::DistributedDialect>();
   registry.insert<mlir::enzyme::tessera::TesseraDialect>();
-  registry.insert<mlir::enzyme::perfify::PerfifyDialect>();
+  registry.insert<mlir::enzymexla::cuda_tile_ext::CudaTileExtDialect>();
+  registry.insert<mlir::enzymexla::mosaic_ext::MosaicExtDialect>();
   registry.insert<mlir::enzymexla::triton_ext::TritonExtDialect>();
+  registry.insert<mlir::cuda_tile::CudaTileDialect>();
+  registry.insert<mlir::tpu::TPUDialect>();
   registry.insert<mlir::sdy::SdyDialect>();
   registry.insert<mlir::ub::UBDialect>();
+#if ENZYME_JAX_ENABLE_TRITON
   registry.insert<mlir::triton::TritonDialect>();
   registry.insert<mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect>();
   registry.insert<mlir::triton::gpu::TritonGPUDialect>();
+#endif
+#if ENZYME_JAX_ENABLE_Z3
+  registry.insert<mlir::enzyme::perfify::PerfifyDialect>();
+#endif
 }
 
 void loadAllRegisteredDialects(mlir::MLIRContext &context) {
@@ -260,23 +316,30 @@ void loadAllRegisteredDialects(mlir::MLIRContext &context) {
   context.loadDialect<mlir::DLTIDialect>();
   context.loadDialect<mlir::mhlo::MhloDialect>();
   context.loadDialect<mlir::stablehlo::StablehloDialect>();
-  context.loadDialect<mlir::stablehlo::check::CheckDialect>();
   context.loadDialect<mlir::chlo::ChloDialect>();
   context.loadDialect<mlir::vector::VectorDialect>();
-  // FIXME: add once https://github.com/triton-lang/triton/issues/8348 is fixed
-  // upstream
-  // context.loadDialect<mlir::nvgpu::NVGPUDialect>();
+  context.loadDialect<mlir::nvgpu::NVGPUDialect>();
   context.loadDialect<mlir::transform::TransformDialect>();
+  context.loadDialect<mlir::pdl::PDLDialect>();
   context.loadDialect<mlir::ub::UBDialect>();
   context.loadDialect<mlir::sparse_tensor::SparseTensorDialect>();
   context.loadDialect<mlir::enzyme::EnzymeDialect>();
+  context.loadDialect<mlir::impulse::ImpulseDialect>();
+  context.loadDialect<mlir::enzyme::llvm_ext::LLVMExtDialect>();
   context.loadDialect<mlir::enzymexla::EnzymeXLADialect>();
+  context.loadDialect<mlir::comm::CommDialect>();
+  context.loadDialect<mlir::enzymexla::cuda_tile_ext::CudaTileExtDialect>();
+  context.loadDialect<mlir::enzymexla::mosaic_ext::MosaicExtDialect>();
   context.loadDialect<mlir::enzymexla::triton_ext::TritonExtDialect>();
+  context.loadDialect<mlir::cuda_tile::CudaTileDialect>();
+  context.loadDialect<mlir::tpu::TPUDialect>();
   context.loadDialect<mlir::sdy::SdyDialect>();
   context.loadDialect<mlir::ub::UBDialect>();
+#if ENZYME_JAX_ENABLE_TRITON
   context.loadDialect<mlir::triton::TritonDialect>();
   context.loadDialect<mlir::triton::nvidia_gpu::TritonNvidiaGPUDialect>();
   context.loadDialect<mlir::triton::gpu::TritonGPUDialect>();
+#endif
 }
 
 void registerInterfaces(mlir::DialectRegistry &registry) {
@@ -284,9 +347,7 @@ void registerInterfaces(mlir::DialectRegistry &registry) {
 
   mlir::func::registerInlinerExtension(registry);
   mlir::LLVM::registerInlinerInterface(registry);
-  mlir::NVVM::registerInlinerInterface(registry);
 
-  mlir::registerConvertNVVMToLLVMInterface(registry);
   mlir::registerConvertNVVMToLLVMInterface(registry);
   mlir::registerConvertComplexToLLVMInterface(registry);
   mlir::registerConvertMemRefToLLVMInterface(registry);
@@ -296,8 +357,11 @@ void registerInterfaces(mlir::DialectRegistry &registry) {
   mlir::cf::registerConvertControlFlowToLLVMInterface(registry);
   mlir::ub::registerConvertUBToLLVMInterface(registry);
   mlir::arith::registerConvertArithToLLVMInterface(registry);
-  mlir::registerConvertMemRefToLLVMInterface(registry);
   mlir::gpu::registerOffloadingLLVMTranslationInterfaceExternalModels(registry);
+  // Register GPU backend command-line options before CLI or pass option
+  // parsing.
+  mlir::NVVM::SerializeGPUModuleBase::init();
+  mlir::ROCDL::SerializeGPUModuleBase::init();
   mlir::NVVM::registerNVVMTargetInterfaceExternalModels(registry);
   mlir::ROCDL::registerROCDLTargetInterfaceExternalModels(registry);
   mlir::registerBuiltinDialectTranslation(registry);
@@ -323,15 +387,18 @@ void registerInterfaces(mlir::DialectRegistry &registry) {
 }
 
 void initializePasses() {
-  registerenzymePasses();
+  registerEnzymePasses();
   enzyme::registerenzymexlaPasses();
+  mlir::enzyme::tessera::registertesseraPasses();
+  mlir::enzyme::perfify::registerperfifyPasses();
+  mlir::comm::registercommPasses();
 
   // Register the standard passes we want.
   mlir::registerCSEPass();
   mlir::registerLowerAffinePass();
   mlir::registerSCCPPass();
   mlir::registerInlinerPass();
-  mlir::registerStripDebugInfo();
+  mlir::registerStripDebugInfoPass();
   mlir::registerCanonicalizerPass();
   mlir::registerSymbolDCEPass();
   mlir::registerSymbolPrivatizePass();
@@ -350,6 +417,9 @@ void initializePasses() {
   mlir::registerConvertNVVMToLLVMPass();
 
   mlir::registerGPUPasses();
+  // nvvm-attach-target and rocdl-attach-target moved out of the GPU passes
+  mlir::registerGPUNVVMPasses();
+  mlir::registerGPUROCDLPasses();
 
   // Transform dialect and extensions.
   mlir::transform::registerInterpreterPass();
@@ -392,7 +462,9 @@ void initializePasses() {
   mlir::tosa::registerTosaRescaleLegalizeToStablehloPass();
   stablehlo_ext::registerPasses();
   mlir::mhlo::registerAllMhloPasses();
+  mlir::tpu::registerMosaicSerdePass();
 
+#if ENZYME_JAX_ENABLE_TRITON
   // Triton passes
   mlir::triton::registerTritonPasses();
   mlir::triton::gpu::registerTritonGPUPasses();
@@ -403,6 +475,10 @@ void initializePasses() {
   mlir::triton::registerConvertTritonGPUToLLVMPass();
   mlir::triton::registerConvertNVGPUToLLVMPass();
   mlir::registerLLVMDIScopePass();
+#endif
+
+  // CUDA Tile passes
+  mlir::cuda_tile::registerCudaTilePasses();
 }
 
 } // namespace enzyme

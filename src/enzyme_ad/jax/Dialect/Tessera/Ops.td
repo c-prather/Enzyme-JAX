@@ -11,7 +11,6 @@ include "mlir/Interfaces/FunctionInterfaces.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 
-
 include "Dialect.td"
 
 //===----------------------------------------------------------------------===//
@@ -20,7 +19,8 @@ include "Dialect.td"
 
 def DefineOp : TesseraOp<"define", [
   AffineScope, AutomaticAllocationScope,
-  FunctionOpInterface, IsolatedFromAbove, OpAsmOpInterface
+  SymbolName, SymbolVisibility, FunctionOpInterface, IsolatedFromAbove,
+  OpAsmOpInterface
 ]> {
   let summary = "define operation";
   let description = [{
@@ -30,26 +30,23 @@ def DefineOp : TesseraOp<"define", [
 
   let arguments = (ins SymbolNameAttr:$sym_name,
                        TypeAttrOf<FunctionType>:$function_type,
+                       ArrayAttr:$argModes,
+                       BoolAttr:$pure,
                        OptionalAttr<StrAttr>:$sym_visibility,
                        OptionalAttr<DictArrayAttr>:$arg_attrs,
                        OptionalAttr<DictArrayAttr>:$res_attrs
-                    );
+                  );
   let regions = (region AnyRegion:$body);
 
   let builders = [OpBuilder<(ins
     "StringRef":$name, "FunctionType":$type,
+    "ArrayAttr":$argModes,
+    "bool":$pure,
+    CArg<"StringAttr", "{}">:$sym_visibility,
     CArg<"ArrayRef<NamedAttribute>", "{}">:$attrs,
     CArg<"ArrayRef<DictionaryAttr>", "{}">:$argAttrs)
   >];
   let extraClassDeclaration = [{
-    static DefineOp create(Location location, StringRef name, FunctionType type,
-                         ArrayRef<NamedAttribute> attrs = {});
-    static DefineOp create(Location location, StringRef name, FunctionType type,
-                         Operation::dialect_attr_range attrs);
-    static DefineOp create(Location location, StringRef name, FunctionType type,
-                         ArrayRef<NamedAttribute> attrs,
-                         ArrayRef<DictionaryAttr> argAttrs);
-
     /// Create a deep copy of this function and all of its blocks, remapping any
     /// operands that use values outside of the function using the map that is
     /// provided (leaving them alone if no entry is present). If the mapper
@@ -66,6 +63,60 @@ def DefineOp : TesseraOp<"define", [
     /// compatible.
     void cloneInto(DefineOp dest, IRMapping &mapper);
 
+    ::mlir::Attribute getSretAttr();
+
+    // A "lifted" argument is one the call site dereferences, so that
+    // tessera.call carries the pointee as an SSA value instead of the pointer.
+    // That is what makes an argument nameable in a PDL rewrite rule: PDL
+    // matches SSA def-use edges and cannot see dependencies carried through
+    // memory, so an argument only participates in rewriting once lifted.
+    //
+    // Each entry is either UnitAttr (not lifted -- a plain scalar, or a
+    // pointer deliberately passed through opaquely) or a DictionaryAttr:
+    //   type : TypeAttr -- the pointee type, stored exactly once
+    //   dir  : ArgDirectionAttr -- enum representing "in", "out", or "inout"
+    //
+    // The direction records what the callee does to the pointee, which
+    // determines the shape of the call:
+    //   in    -- callee reads it. Takes an operand slot carrying the value
+    //            loaded at the call site; contributes no result.
+    //   out   -- callee only writes it. Takes no operand slot (supplying one
+    //            would load uninitialized memory and pass undef); contributes
+    //            a trailing result.
+    //   inout -- callee reads and writes. Takes an operand slot carrying the
+    //            incoming value AND contributes a trailing result (e.g. MPFR's
+    //            rop).
+    ::mlir::ArrayRef<Attribute> getArgModeEntries();
+
+    // The pointee type of a lifted argument, or null if it is not lifted.
+    ::mlir::Type getArgLiftedType(unsigned argIdx);
+
+    // True if this argument is lifted into the value domain at all.
+    bool isLiftedArg(unsigned argIdx);
+
+    // True if the callee reads the pointee (dir is "in" or "inout"). Such an
+    // argument consumes a tessera.call operand slot carrying the loaded value.
+    bool argIsRead(unsigned argIdx);
+
+    // True if the callee writes the pointee (dir is "out" or "inout"). Such an
+    // argument contributes a trailing tessera.call result.
+    bool argIsWritten(unsigned argIdx);
+
+    // Number of arguments the callee writes, i.e. how many trailing results
+    // tessera.call adds beyond the callee's natural (function_type) results.
+    unsigned getNumWrittenArgs();
+
+    // The pointee type the callee takes this operand through: an LLVM byVal
+    // attribute if present, otherwise the arg's lifted type, or null if the
+    // callee takes the operand directly. Indexed by tessera.call operand position.
+    // Operands with a pointee type were loaded from memory when entering
+    // tessera.call and must be reconstructed into memory when leaving it.
+    ::mlir::Type getCallOperandPointeeType(unsigned callOperandIdx);
+
+    // Number of operands tessera.call should have for this callee: every
+    // sret-excluded argument, minus the pure-output ("out") ones.
+    unsigned getNumCallOperands();
+
     //===------------------------------------------------------------------===//
     // FunctionOpInterface Methods
     //===------------------------------------------------------------------===//
@@ -81,20 +132,20 @@ def DefineOp : TesseraOp<"define", [
     /// Returns the result types of this function.
     ArrayRef<Type> getResultTypes() { return getFunctionType().getResults(); }
 
-    //===------------------------------------------------------------------===//
-    // OpAsmOpInterface Methods
-    //===------------------------------------------------------------------===//
-
-    /// Allow the dialect prefix to be omitted.
-    static StringRef getDefaultDialect() { return "tessera"; }
+    /// Returns the argument attribute at the given index, accounting for the
+    /// sret argument offset if present.
+    ::mlir::Attribute getArgAttr(unsigned index, mlir::StringAttr name);
+    ::mlir::Attribute getArgAttr(unsigned index, llvm::StringRef name);
 
     //===------------------------------------------------------------------===//
     // SymbolOpInterface Methods
     //===------------------------------------------------------------------===//
 
     bool isDeclaration() { return isExternal(); }
+
   }];
   let hasCustomAssemblyFormat = 1;
+  let hasVerifier = 1;
 }
 
 //===----------------------------------------------------------------------===//
@@ -103,7 +154,8 @@ def DefineOp : TesseraOp<"define", [
 
 def CallOp : TesseraOp<"call",
     [CallOpInterface, MemRefsNormalizable,
-     DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
+     DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "call operation";
   let description = [{
     The 'tessera.call' operation represents a call to the custom operation defined by the user.
@@ -118,6 +170,10 @@ def CallOp : TesseraOp<"call",
 
   let results = (outs Variadic<AnyType>);
 
+  let assemblyFormat = [{
+    $callee `(` $operands `)` prop-dict attr-dict `:` functional-type($operands, results)
+  }];
+  
   let builders = [
     OpBuilder<(ins "DefineOp":$callee, CArg<"ValueRange", "{}">:$operands), [{
       $_state.addOperands(operands);
@@ -138,18 +194,6 @@ def CallOp : TesseraOp<"call",
       CArg<"ValueRange", "{}">:$operands), [{
       build($_builder, $_state, StringAttr::get($_builder.getContext(), callee),
             results, operands);
-    }]>,
-    OpBuilder<(ins "TypeRange":$results, "FlatSymbolRefAttr":$callee,
-      CArg<"ValueRange", "{}">:$operands), [{
-      build($_builder, $_state, callee, results, operands);
-    }]>,
-    OpBuilder<(ins "TypeRange":$results, "StringAttr":$callee,
-      CArg<"ValueRange", "{}">:$operands), [{
-      build($_builder, $_state, callee, results, operands);
-    }]>,
-    OpBuilder<(ins "TypeRange":$results, "StringRef":$callee,
-      CArg<"ValueRange", "{}">:$operands), [{
-      build($_builder, $_state, callee, results, operands);
     }]>];
 
   let extraClassDeclaration = [{
@@ -192,13 +236,54 @@ def ReturnOp : TesseraOp<"return", [Pure, HasParent<"DefineOp">, ReturnLike, Ter
 
   let arguments = (ins Variadic<AnyType>:$operands);
 
-  let builders = [OpBuilder<(ins), [{
-    build($_builder, $_state, {});
-  }]>];
-
   let assemblyFormat = "attr-dict ($operands^ `:` type($operands))?";
   let hasVerifier = 1;
 }
 
+//===----------------------------------------------------------------------===//
+// OptimizationOp
+//===----------------------------------------------------------------------===//
+
+def OptimizationOp : TesseraOp<"optimization", [Pure]> {
+  let summary = "A tessera optimization rule";
+  let description = [{
+    The 'tessera.optimization' operation represents a single optimization rule defined by the user in string form.
+
+    Example: 
+```mlir
+    tessera.optimization "inv(inv(x)) -> x"
+```
+  }];
+
+  let arguments = (ins StrAttr:$rule);
+  let results = (outs);
+
+  let assemblyFormat = "$rule attr-dict";
+}
+
+//===----------------------------------------------------------------------===//
+// OptimizationsOp
+//===----------------------------------------------------------------------===//
+
+def OptimizationsOp : TesseraOp<"optimizations", [Pure, NoTerminator]> {
+  let summary = "A set of tessera optimization rules";
+  let description = [{
+    The 'tessera.optimizations' operation groups multiple optimization rules into a single container.
+
+    Example: 
+```mlir
+    tessera.optimizations {
+      tessera.optimization "inv(inv(x)) -> x"
+      tessera.optimization "mag(-x,y,z) -> mag(x,y,z)"
+    }
+```
+  }];
+
+  let arguments = (ins);
+  let results = (outs);
+  let regions = (region SizedRegion<1>:$body);
+
+  let assemblyFormat = "$body attr-dict";
+}
 
 #endif // ENZYME_AD_JAX_DIALECT_TESSERA_OPS_TD

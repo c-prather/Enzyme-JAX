@@ -23,42 +23,26 @@ def Mul : Inst<"MulOp", "stablehlo">;
 def Div : Inst<"DivOp", "stablehlo">;
 def Neg : Inst<"NegOp", "stablehlo">;
 def Sqrt : Inst<"SqrtOp", "stablehlo">;
+def Exp : Inst<"ExpOp", "stablehlo">;
 def Pow : Inst<"PowOp", "stablehlo">;
 def Cos : Inst<"CosineOp", "stablehlo">;
 def Sin : Inst<"SineOp", "stablehlo">;
+def Compare : Inst<"CompareOp", "stablehlo">;
+def Select : Inst<"SelectOp", "stablehlo">;
 
-// Operations
-/// CHLO - binary elementwise operations
-def BroadcastAdd : HLOInst<"BroadcastAddOp">;
-def BroadcastAtan2 : HLOInst<"BroadcastAtan2Op">;
-def BroadcastDiv : HLOInst<"BroadcastDivOp">;
-def BroadcastMax : HLOInst<"BroadcastMaxOp">;
-def BroadcastMin : HLOInst<"BroadcastMinOp">;
-def BroadcastMul : HLOInst<"BroadcastMulOp">;
-def BroadcastNextAfter : HLOInst<"BroadcastNextAfterOp">;
-def BroadcastPolygamma : HLOInst<"BroadcastPolygammaOp">;
-def BroadcastPow : HLOInst<"BroadcastPowOp">;
-def BroadcastRem : HLOInst<"BroadcastRemOp">;
-def BroadcastShiftLeft : HLOInst<"BroadcastShiftLeftOp">;
-def BroadcastShiftRightArithmetic : HLOInst<"BroadcastShiftRightArithmeticOp">;
-def BroadcastShiftRightLogical : HLOInst<"BroadcastShiftRightLogicalOp">;
-def BroadcastSub : HLOInst<"BroadcastSubOp">;
-def BroadcastZeta : HLOInst<"BroadcastZetaOp">;
+def EQ : GlobalExpr</*needsprimal*/0, /*needsshadow*/0, "stablehlo::ComparisonDirection::EQ">;
 
-/// CHLO - binary logical elementwise operations
-def BroadcastAnd : HLOInst<"BroadcastAndOp">;
-def BroadcastOr : HLOInst<"BroadcastOrOp">;
-def BroadcastXor : HLOInst<"BroadcastXorOp">;
+// Multiplies the adjoint by a factor, yielding exact zero for a zero adjoint
+// even when the factor is inf/nan (when strong zero propagation is enabled).
+def CheckedMul : SubRoutine<(Op $diffret, $x),
+                  (
+                    SelectIfStrongZero
+                    (Select (Compare $diffret, (HLOConstantFP<"0">):$zero, (EQ)), $zero, (Mul $diffret, $x)),
+                    (Mul $diffret, $x)
+                  )>;
 
-/// CHLO - non-broadcasting binary operations
-def NextAfter : HLOInst<"NextAfterOp">;
-def Polygamma : HLOInst<"PolygammaOp">;
-def Zeta : HLOInst<"ZetaOp">;
-
-/// CHLO - complex broadcasting operation
-def BroadcastComplex : HLOInst<"BroadcastComplexOp">;
-
-/// CHLO - unary elementwise operations
+// CHLO ops from https://openxla.org/stablehlo/generated/chlo
+def AsinAcosKernel : HLOInst<"AsinAcosKernelOp">;
 def Acos : HLOInst<"AcosOp">;
 def Acosh : HLOInst<"AcoshOp">;
 def Asin : HLOInst<"AsinOp">;
@@ -66,12 +50,31 @@ def Asinh : HLOInst<"AsinhOp">;
 def Atan : HLOInst<"AtanOp">;
 def Atanh : HLOInst<"AtanhOp">;
 def BesselI1e : HLOInst<"BesselI1eOp">;
+def BroadcastAdd : HLOInst<"BroadcastAddOp">;
+def BroadcastAnd : HLOInst<"BroadcastAndOp">;
+def BroadcastAtan2 : HLOInst<"BroadcastAtan2Op">;
+def BroadcastCompare : HLOInst<"BroadcastCompareOp">;
+def BroadcastComplex : HLOInst<"BroadcastComplexOp">;
+def BroadcastDiv : HLOInst<"BroadcastDivOp">;
+def BroadcastMax : HLOInst<"BroadcastMaxOp">;
+def BroadcastMin : HLOInst<"BroadcastMinOp">;
+def BroadcastMul : HLOInst<"BroadcastMulOp">;
+def BroadcastNextAfter : HLOInst<"BroadcastNextAfterOp">;
+def BroadcastOr : HLOInst<"BroadcastOrOp">;
+def BroadcastPolygamma : HLOInst<"BroadcastPolygammaOp">;
+def BroadcastPow : HLOInst<"BroadcastPowOp">;
+def BroadcastRem : HLOInst<"BroadcastRemOp">;
+def BroadcastSelect : HLOInst<"BroadcastSelectOp">;
+def BroadcastShiftLeft : HLOInst<"BroadcastShiftLeftOp">;
+def BroadcastShiftRightArithmetic : HLOInst<"BroadcastShiftRightArithmeticOp">;
+def BroadcastShiftRightLogical : HLOInst<"BroadcastShiftRightLogicalOp">;
+def BroadcastSub : HLOInst<"BroadcastSubOp">;
+def BroadcastXor : HLOInst<"BroadcastXorOp">;
+def BroadcastZeta : HLOInst<"BroadcastZetaOp">;
 def Conj : HLOInst<"ConjOp">;
-def Cosh : HLOInst<"CoshOp">;
-def Sinh : HLOInst<"SinhOp">;
-def Tan : HLOInst<"TanOp">;
 def Constant : HLOInst<"ConstantOp">;
 def ConstantLike : HLOInst<"ConstantLikeOp">;
+def Cosh : HLOInst<"CoshOp">;
 def Digamma : HLOInst<"DigammaOp">;
 def Erf : HLOInst<"ErfOp">;
 def ErfInv : HLOInst<"ErfInvOp">;
@@ -80,15 +83,15 @@ def IsInf : HLOInst<"IsInfOp">;
 def IsNegInf : HLOInst<"IsNegInfOp">;
 def IsPosInf : HLOInst<"IsPosInfOp">;
 def Lgamma : HLOInst<"LgammaOp">;
-
-/// CHLO - broadcasting compare operation
-def BroadcastCompare : HLOInst<"BroadcastCompareOp">;
-
-/// CHLO - broadcasting select operation
-def BroadcastSelect : HLOInst<"BroadcastSelectOp">;
-
-/// CHLO - miscelaneous operations
+def NextAfter : HLOInst<"NextAfterOp">;
+def Polygamma : HLOInst<"PolygammaOp">;
+def RaggedDot : HLOInst<"RaggedDotOp">;
+def Scan : HLOInst<"ScanOp">;
+def Sinh : HLOInst<"SinhOp">;
+def Square : HLOInst<"SquareOp">;
+def Tan : HLOInst<"TanOp">;
 def TopK : HLOInst<"TopKOp">;
+def Zeta : HLOInst<"ZetaOp">;
 
 // Derivative rules
 def : HLODerivative<"AcosOp", (Op $x), [
@@ -117,12 +120,17 @@ def : HLODerivative<"AtanhOp", (Op $x), [
 
 def : HLODerivative<"ConjOp", (Op $z), [(Conj (DiffeRet))], (Conj (Shadow $z))>;
 
-def : HLODerivative<"CoshOp", (Op $x), [(Mul (DiffeRet), (Sinh $x))]>;
+def : HLODerivative<"CoshOp", (Op $x), [(CheckedMul (DiffeRet), (Sinh $x))]>;
 
-def : HLODerivative<"DigammaOp", (Op $x), 
-                    [(Mul (DiffeRet), (Polygamma $x, (HLOConstantFP<"2"> $x)))],
-                    (Mul (Shadow $x), (Polygamma $x, (HLOConstantFP<"2"> $x)))
+// chlo.polygamma takes the order n first: polygamma(n, x).
+def : HLODerivative<"DigammaOp", (Op $x),
+                    [(CheckedMul (DiffeRet), (Polygamma (HLOConstantFP<"1"> $x), $x))],
+                    (Mul (Shadow $x), (Polygamma (HLOConstantFP<"1"> $x), $x))
 >;
+
+def : HLODerivative<"ErfOp", (Op $x), [
+  (CheckedMul (DiffeRet), (Mul (HLOConstantFP<"1.1283791670955126"> $x), (Exp (Neg (Mul $x, $x)))))
+]>;
 
 def : HLOInactiveOp<"IsInfOp">;
 
@@ -130,15 +138,38 @@ def : HLOInactiveOp<"IsNegInfOp">;
 
 def : HLOInactiveOp<"IsPosInfOp">;
 
-def : HLODerivative<"PolygammaOp", (Op $x, $n),
+def : HLODerivative<"PolygammaOp", (Op $n, $x),
                     [
-                      (Mul (DiffeRet), (Polygamma $x, (Add $n, (HLOConstantFP<"1"> $n)))),
-                      (AssertingInactiveArg)
+                      (AssertingInactiveArg),
+                      (CheckedMul (DiffeRet), (Polygamma (Add $n, (HLOConstantFP<"1"> $n)), $x))
                     ]
                     >;
 
-def : HLODerivative<"SinhOp", (Op $x), [(Mul (DiffeRet), (Cosh $x))]>;
+def : HLODerivative<"LgammaOp", (Op $x),
+                    [(CheckedMul (DiffeRet), (Digamma $x))]
+>;
+
+def : HLODerivative<"SinhOp", (Op $x), [(CheckedMul (DiffeRet), (Cosh $x))]>;
+
+// check that the conj-conj is correct for complex inputs
+def : HLODerivative<"SquareOp", (Op $x), [
+  (CheckedMul (DiffeRet), (Mul $x, (HLOConstantFP<"2"> $x)))
+]>;
 
 def : HLODerivative<"TanOp", (Op $x), [
   (Div (DiffeRet), (Mul (Cos $x), (Cos $x)))
 ]>;
+
+// erfc(x):   d/dx = -(2/sqrt(pi)) * exp(-x^2)
+def : HLODerivative<"ErfcOp", (Op $x), [
+  (Neg (CheckedMul (DiffeRet), (Mul (HLOConstantFP<"1.1283791670955126"> $x), (Exp (Neg (Mul $x, $x))))))
+],
+  (Neg (Mul (Shadow $x), (Mul (HLOConstantFP<"1.1283791670955126"> $x), (Exp (Neg (Mul $x, $x))))))
+>;
+
+// erfinv(x): d/dx = (sqrt(pi)/2) * exp(erfinv(x)^2)
+def : HLODerivative<"ErfInvOp", (Op $x), [
+  (CheckedMul (DiffeRet), (Mul (HLOConstantFP<"0.8862269254527580"> $x), (Exp (Mul (ErfInv $x), (ErfInv $x)))))
+],
+  (Mul (Shadow $x), (Mul (HLOConstantFP<"0.8862269254527580"> $x), (Exp (Mul (ErfInv $x), (ErfInv $x)))))
+>;

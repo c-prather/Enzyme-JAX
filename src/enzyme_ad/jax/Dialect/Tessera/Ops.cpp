@@ -2,12 +2,21 @@
 #include "llvm/ADT/TypeSwitch.h"
 
 #include "Dialect.h"
+#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/FunctionImplementation.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+
+#include <optional>
 
 using namespace mlir;
 using namespace mlir::enzyme::tessera;
+
+#define GET_OP_CLASSES
+#include "src/enzyme_ad/jax/Dialect/Tessera/TesseraOps.cpp.inc"
 
 namespace mlir::enzyme::tessera {} // namespace mlir::enzyme::tessera
 
@@ -15,41 +24,28 @@ namespace mlir::enzyme::tessera {} // namespace mlir::enzyme::tessera
 // DefineOp
 //===----------------------------------------------------------------------===//
 
-DefineOp DefineOp::create(Location location, StringRef name, FunctionType type,
-                          ArrayRef<NamedAttribute> attrs) {
-  OpBuilder builder(location->getContext());
-  OperationState state(location, getOperationName());
-  DefineOp::build(builder, state, name, type, attrs);
-  return cast<DefineOp>(Operation::create(state));
-}
-DefineOp DefineOp::create(Location location, StringRef name, FunctionType type,
-                          Operation::dialect_attr_range attrs) {
-  SmallVector<NamedAttribute, 8> attrRef(attrs);
-  return create(location, name, type, llvm::ArrayRef(attrRef));
-}
-DefineOp DefineOp::create(Location location, StringRef name, FunctionType type,
-                          ArrayRef<NamedAttribute> attrs,
-                          ArrayRef<DictionaryAttr> argAttrs) {
-  DefineOp func = create(location, name, type, attrs);
-  func.setAllArgAttrs(argAttrs);
-  return func;
-}
-
 void DefineOp::build(OpBuilder &builder, OperationState &state, StringRef name,
-                     FunctionType type, ArrayRef<NamedAttribute> attrs,
+                     FunctionType type, ArrayAttr argModes, bool pure,
+                     StringAttr sym_visibility, ArrayRef<NamedAttribute> attrs,
                      ArrayRef<DictionaryAttr> argAttrs) {
   state.addAttribute(SymbolTable::getSymbolAttrName(),
                      builder.getStringAttr(name));
   state.addAttribute(getFunctionTypeAttrName(state.name), TypeAttr::get(type));
+  state.addAttribute("pure", builder.getBoolAttr(pure));
+  state.addAttribute("argModes", argModes);
+
+  if (sym_visibility)
+    state.addAttribute(getSymVisibilityAttrName(state.name), sym_visibility);
+
   state.attributes.append(attrs.begin(), attrs.end());
   state.addRegion();
 
-  if (argAttrs.empty())
-    return;
-  assert(type.getNumInputs() == argAttrs.size());
-  call_interface_impl::addArgAndResultAttrs(
-      builder, state, argAttrs, /*resultAttrs=*/{},
-      getArgAttrsAttrName(state.name), getResAttrsAttrName(state.name));
+  if (!argAttrs.empty()) {
+    assert(type.getNumInputs() == argAttrs.size());
+    call_interface_impl::addArgAndResultAttrs(
+        builder, state, argAttrs, /*resultAttrs=*/{},
+        getArgAttrsAttrName(state.name), getResAttrsAttrName(state.name));
+  }
 }
 
 ParseResult DefineOp::parse(OpAsmParser &parser, OperationState &result) {
@@ -96,7 +92,6 @@ void DefineOp::cloneInto(DefineOp dest, IRMapping &mapper) {
 /// to cloned sub-values with the corresponding value that is copied, and adds
 /// those mappings to the mapper.
 DefineOp DefineOp::clone(IRMapping &mapper) {
-  // Create the new function.
   DefineOp newFunc = cast<DefineOp>(getOperation()->cloneWithoutRegions());
 
   // If the function has a body, then the user might be deleting arguments to
@@ -138,27 +133,180 @@ DefineOp DefineOp::clone() {
   return clone(mapper);
 }
 
-//===----------------------------------------------------------------------===//
-// ReturnOp
-//===----------------------------------------------------------------------===//
+Attribute DefineOp::getSretAttr() {
+  if (getFunctionType().getNumInputs() == 0)
+    return nullptr;
+  if (auto argAttrs = getAllArgAttrs())
+    return cast<DictionaryAttr>(argAttrs[0])
+        .get(LLVM::LLVMDialect::getStructRetAttrName());
+  return nullptr;
+}
 
-LogicalResult ReturnOp::verify() {
-  auto function = cast<DefineOp>((*this)->getParentOp());
+// Translate a tessera.call operand index into the corresponding raw
+// tessera.define argument index. tessera.call's operand list excludes the
+// sret argument (if any) and any pure result/output arguments (see
+// CallOpRewrite in LLVMToTessera.cpp), so both must be skipped when mapping
+// back onto the define op's own argument list.
+static std::optional<unsigned> translateCallOperandIndex(DefineOp defineOp,
+                                                         unsigned index) {
+  unsigned offset = defineOp.getSretAttr() != nullptr ? 1 : 0;
+  unsigned seen = 0;
+  for (unsigned i = 0, e = defineOp.getArgModeEntries().size(); i != e; ++i) {
+    if (defineOp.argIsWritten(i) && !defineOp.argIsRead(i))
+      continue;
+    if (seen == index)
+      return i + offset;
+    ++seen;
+  }
+  return std::nullopt;
+}
 
-  // The operand number and types must match the function signature.
-  const auto &results = function.getFunctionType().getResults();
-  if (getNumOperands() != results.size())
-    return emitOpError("has ")
-           << getNumOperands() << " operands, but enclosing function (@"
-           << function.getName() << ") returns " << results.size();
+// Override getArgAttr to map call-side indices to define-side indices, so
+// that generic FunctionOpInterface callers (e.g. mem2reg) can index by a
+// tessera.call's operand position directly.
+Attribute DefineOp::getArgAttr(unsigned index, StringAttr name) {
+  auto rawIndex = translateCallOperandIndex(*this, index);
+  if (!rawIndex)
+    return nullptr;
+  if (auto dict = mlir::function_interface_impl::getArgAttrDict(
+          cast<FunctionOpInterface>(getOperation()), *rawIndex))
+    return dict.get(name);
+  return nullptr;
+}
 
-  for (unsigned i = 0, e = results.size(); i != e; ++i)
-    if (getOperand(i).getType() != results[i])
-      return emitError() << "type of return operand " << i << " ("
-                         << getOperand(i).getType()
-                         << ") doesn't match function result type ("
-                         << results[i] << ")"
-                         << " in function @" << function.getName();
+Attribute DefineOp::getArgAttr(unsigned index, StringRef name) {
+  auto rawIndex = translateCallOperandIndex(*this, index);
+  if (!rawIndex)
+    return nullptr;
+  if (auto dict = mlir::function_interface_impl::getArgAttrDict(
+          cast<FunctionOpInterface>(getOperation()), *rawIndex))
+    return dict.get(name);
+  return nullptr;
+}
+
+// Field names inside a lifted argument's mode dictionary.
+static constexpr llvm::StringLiteral argModeTypeField = "type";
+static constexpr llvm::StringLiteral argModeDirField = "dir";
+
+ArrayRef<Attribute> DefineOp::getArgModeEntries() {
+  return getArgModes().getValue();
+}
+
+// The mode dictionary for an argument, or null if the argument is not lifted.
+static DictionaryAttr getArgModeDict(DefineOp op, unsigned argIdx) {
+  auto modes = op.getArgModeEntries();
+  assert(argIdx < modes.size() && "argIdx out of bounds in getArgModeDict");
+  return dyn_cast<DictionaryAttr>(modes[argIdx]);
+}
+
+// The direction of a lifted argument, or empty if it is not lifted.
+static std::optional<ArgDirection> getArgDir(DefineOp op, unsigned argIdx) {
+  auto dict = getArgModeDict(op, argIdx);
+  if (!dict)
+    return std::nullopt;
+  if (auto dirAttr =
+          dyn_cast_or_null<ArgDirectionAttr>(dict.get(argModeDirField)))
+    return dirAttr.getValue();
+  return std::nullopt;
+}
+
+Type DefineOp::getArgLiftedType(unsigned argIdx) {
+  auto dict = getArgModeDict(*this, argIdx);
+  if (!dict)
+    return nullptr;
+  auto typeAttr = dyn_cast_or_null<TypeAttr>(dict.get(argModeTypeField));
+  if (!typeAttr)
+    return nullptr;
+  return typeAttr.getValue();
+}
+
+bool DefineOp::isLiftedArg(unsigned argIdx) {
+  return getArgModeDict(*this, argIdx) != nullptr;
+}
+
+bool DefineOp::argIsRead(unsigned argIdx) {
+  std::optional<ArgDirection> dir = getArgDir(*this, argIdx);
+  return dir == ArgDirection::in || dir == ArgDirection::inout;
+}
+
+bool DefineOp::argIsWritten(unsigned argIdx) {
+  std::optional<ArgDirection> dir = getArgDir(*this, argIdx);
+  return dir == ArgDirection::out || dir == ArgDirection::inout;
+}
+
+unsigned DefineOp::getNumWrittenArgs() {
+  unsigned count = 0;
+  for (unsigned i = 0, e = getArgModeEntries().size(); i != e; ++i)
+    if (argIsWritten(i))
+      count++;
+  return count;
+}
+
+Type DefineOp::getCallOperandPointeeType(unsigned callOperandIdx) {
+  // getArgAttr already maps call-operand indices onto define-argument ones.
+  if (auto byValAttr =
+          getArgAttr(callOperandIdx, LLVM::LLVMDialect::getByValAttrName()))
+    return cast<TypeAttr>(byValAttr).getValue();
+  auto rawIndex = translateCallOperandIndex(*this, callOperandIdx);
+  if (!rawIndex)
+    return nullptr;
+  // argModes is indexed sret-exclusive, so undo the sret offset. Only a
+  // read argument reaches the callee through a loaded value; a write-only
+  // ("out") argument has no operand slot to carry one.
+  unsigned offset = getSretAttr() != nullptr ? 1 : 0;
+  if (!argIsRead(*rawIndex - offset))
+    return nullptr;
+  return getArgLiftedType(*rawIndex - offset);
+}
+
+unsigned DefineOp::getNumCallOperands() {
+  unsigned count = 0;
+  for (unsigned i = 0, e = getArgModeEntries().size(); i != e; ++i)
+    if (!argIsWritten(i) || argIsRead(i))
+      count++;
+  return count;
+}
+
+LogicalResult DefineOp::verify() {
+  // Each entry is either UnitAttr (argument not lifted) or a dictionary
+  // carrying exactly one pointee type and one direction. Storing the type once
+  // is deliberate: the previous representation kept it in two parallel arrays,
+  // which could disagree without any verifier noticing.
+  for (auto [i, a] : llvm::enumerate(getArgModes())) {
+    if (isa<UnitAttr>(a))
+      continue;
+    auto dict = dyn_cast<DictionaryAttr>(a);
+    if (!dict)
+      return emitOpError("argModes entry ")
+             << i << " must be a DictionaryAttr or UnitAttr, but got " << a;
+
+    auto typeAttr = dyn_cast_or_null<TypeAttr>(dict.get(argModeTypeField));
+    if (!typeAttr)
+      return emitOpError("argModes entry ")
+             << i << " must have a '" << argModeTypeField << "' TypeAttr";
+
+    auto dirAttr =
+        dyn_cast_or_null<ArgDirectionAttr>(dict.get(argModeDirField));
+    if (!dirAttr)
+      return emitOpError("argModes entry ")
+             << i << " must have a '" << argModeDirField << "' attribute";
+  }
+
+  // One entry per sret-excluded argument. Write-only ("out") arguments stay in
+  // the define op's signature -- it is tessera.call's operand list, not this
+  // one, that drops them (see getNumCallOperands).
+  unsigned offset = getSretAttr() != nullptr ? 1 : 0;
+  if (getArgModes().size() != getFunctionType().getNumInputs() - offset)
+    return emitOpError("argModes size (")
+           << getArgModes().size() << ") must match number of args ("
+           << getFunctionType().getNumInputs() - offset << ")";
+
+  if (getSretAttr() && getNumWrittenArgs() > 0)
+    return emitOpError("cannot have both sret and write ('out'/'inout') args");
+
+  if (getSretAttr() && !getFunctionType().getResults().empty())
+    return emitOpError(
+        "sret function must have a void (empty) natural result list");
 
   return success();
 }
@@ -177,27 +325,92 @@ LogicalResult CallOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
     return emitOpError() << "'" << fnAttr.getValue()
                          << "' does not reference a valid function";
 
-  // Verify that the operand and result types match the callee.
   auto fnType = fn.getFunctionType();
-  if (fnType.getNumInputs() != getNumOperands())
-    return emitOpError("incorrect number of operands for callee");
 
-  for (unsigned i = 0, e = fnType.getNumInputs(); i != e; ++i)
-    if (getOperand(i).getType() != fnType.getInput(i))
-      return emitOpError("operand type mismatch: expected operand type ")
-             << fnType.getInput(i) << ", but provided "
-             << getOperand(i).getType() << " for operand number " << i;
+  // tessera.call operand count = every non-sret argument, minus any
+  // write-only ("out") args, which are dropped from the operand list and
+  // added as trailing results.
+  unsigned expectedNumOperands = fn.getNumCallOperands();
+  if (getNumOperands() != expectedNumOperands)
+    return emitOpError("incorrect number of operands for callee: expected ")
+           << expectedNumOperands << ", got " << getNumOperands();
 
-  if (fnType.getNumResults() != getNumResults())
-    return emitOpError("incorrect number of results for callee");
-
-  for (unsigned i = 0, e = fnType.getNumResults(); i != e; ++i)
-    if (getResult(i).getType() != fnType.getResult(i)) {
-      auto diag = emitOpError("result type mismatch at index ") << i;
-      diag.attachNote() << "      op result types: " << getResultTypes();
-      diag.attachNote() << "function result types: " << fnType.getResults();
-      return diag;
+  // Walk the callee's sret-excluded arguments in order, matching each
+  // argument to the next tessera.call operand and skipping the write-only
+  // ones. Allow a type mismatch only where the operand carries a pointee
+  // value loaded at the call site rather than the pointer itself.
+  bool has_sret = fn.getSretAttr() != nullptr;
+  unsigned argOffset = has_sret ? 1 : 0;
+  unsigned operandIdx = 0;
+  for (unsigned i = 0, e = fn.getArgModeEntries().size(); i != e; ++i) {
+    if (fn.argIsWritten(i) && !fn.argIsRead(i))
+      continue; // call operand list does not include write-only args
+    Type expectedType = fnType.getInput(i + argOffset);
+    if (getOperand(operandIdx).getType() == expectedType) {
+      operandIdx++;
+      continue; // operand type matches expected type
     }
+    if (isa<LLVM::LLVMPointerType>(expectedType) &&
+        (fn.getArgAttr(operandIdx, LLVM::LLVMDialect::getByValAttrName()) ||
+         fn.argIsRead(i))) {
+      operandIdx++;
+      continue; // operand was loaded from the pointer, so a type mismatch
+                // against the pointer type is expected here
+    }
+    return emitOpError("operand type mismatch: expected operand type ")
+           << expectedType << ", but provided "
+           << getOperand(operandIdx).getType() << " for operand number "
+           << operandIdx;
+  }
+
+  // tessera.call result count = one leading result per written ("out" or
+  // "inout") argument, in argument order, followed by the callee's natural
+  // function_type results; if a sret is present, the result count is 1
+  // (the sret-derived value).
+  unsigned calleeNumResults = fnType.getNumResults();
+  unsigned numResultArgs = fn.getNumWrittenArgs();
+  unsigned expectedNumResults =
+      has_sret ? 1 : (calleeNumResults + numResultArgs);
+  if (getNumResults() != expectedNumResults)
+    return emitOpError("incorrect number of results for callee: expected ")
+           << expectedNumResults << ", got " << getNumResults();
+
+  if (has_sret) {
+    auto sret = fn.getSretAttr();
+    auto sretType = cast<TypeAttr>(sret).getValue();
+    if (getResult(0).getType() != sretType)
+      return emitOpError("result type mismatch: expected ")
+             << sretType << " but got " << getResult(0).getType();
+  } else {
+    // Verify the leading results derived from written arguments, in argument
+    // order. The direction check is load-bearing: getArgLiftedType is also
+    // non-null for read-only ("in") args, which contribute no result.
+    unsigned resultArgIdx = 0;
+    for (unsigned i = 0, e = fn.getArgModeEntries().size(); i != e; ++i) {
+      if (!fn.argIsWritten(i))
+        continue;
+      Type resultType = fn.getArgLiftedType(i);
+      if (!resultType)
+        continue;
+      Value result = getResult(resultArgIdx);
+      if (result.getType() != resultType)
+        return emitOpError("result type mismatch for output-param argument ")
+               << i << ": expected " << resultType << " but got "
+               << result.getType();
+      resultArgIdx++;
+    }
+
+    // Verify the callee's natural (function_type) results, trailing after
+    // the result-arg-derived ones.
+    for (unsigned i = 0, e = calleeNumResults; i != e; ++i)
+      if (getResult(numResultArgs + i).getType() != fnType.getResult(i)) {
+        auto diag = emitOpError("result type mismatch at index ")
+                    << numResultArgs + i;
+        diag.attachNote() << "      op result types: " << getResultTypes();
+        diag.attachNote() << "function result types: " << fnType.getResults();
+        return diag;
+      }
+  }
 
   return success();
 }
@@ -206,5 +419,45 @@ FunctionType CallOp::getCalleeType() {
   return FunctionType::get(getContext(), getOperandTypes(), getResultTypes());
 }
 
-#define GET_OP_CLASSES
-#include "src/enzyme_ad/jax/Dialect/Tessera/TesseraOps.cpp.inc"
+void CallOp::getEffects(
+    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
+        &effects) {
+  auto fnAttr = (*this)->getAttrOfType<FlatSymbolRefAttr>("callee");
+  if (!fnAttr)
+    return;
+  DefineOp fn = SymbolTable::lookupNearestSymbolFrom<DefineOp>(*this, fnAttr);
+  if (!fn)
+    return;
+  if (fn.getPure())
+    return; // return nothing = no effects = side effect free
+
+  // if not side effect free, add all possible memory effects
+  effects.emplace_back(MemoryEffects::Effect::get<MemoryEffects::Read>());
+  effects.emplace_back(MemoryEffects::Effect::get<MemoryEffects::Write>());
+  effects.emplace_back(MemoryEffects::Effect::get<MemoryEffects::Allocate>());
+  effects.emplace_back(MemoryEffects::Effect::get<MemoryEffects::Free>());
+}
+
+//===----------------------------------------------------------------------===//
+// ReturnOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult ReturnOp::verify() {
+  auto fn = cast<DefineOp>((*this)->getParentOp());
+
+  // The operand number and types must match the function signature.
+  const auto &results = fn.getFunctionType().getResults();
+  if (getNumOperands() != results.size())
+    return emitOpError("has ")
+           << getNumOperands() << " operands, but enclosing function (@"
+           << fn.getName() << ") returns " << results.size();
+
+  for (unsigned i = 0, e = results.size(); i != e; ++i)
+    if (getOperand(i).getType() != results[i])
+      return emitError() << "type of return operand " << i << " ("
+                         << getOperand(i).getType() << ") in function @"
+                         << fn.getName()
+                         << " doesn't match function result type ("
+                         << results[i] << ")";
+  return success();
+}

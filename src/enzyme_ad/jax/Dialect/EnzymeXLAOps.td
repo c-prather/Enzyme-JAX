@@ -11,6 +11,7 @@
 #define ENZYMEXLA_OPS
 
 include "Enzyme/MLIR/Dialect/Dialect.td"
+include "Enzyme/MLIR/Interfaces/OffsetViewInterface.td"
 include "Dialect.td"
 include "EnzymeXLAAttrs.td"
 
@@ -55,6 +56,12 @@ def TensorFloat
                  "getElementType()).getElementType())))">,
            "tensor<float or complex<float> scalar>", "::mlir::TensorType">;
 
+def TensorFloatAnyRank
+  : Type<CPred<"::llvm::isa<::mlir::TensorType>($_self) && "
+               "::llvm::isa<::mlir::FloatType>(::llvm::cast<::mlir::"
+               "TensorType>($_self).getElementType())">,
+           "tensor with floating-point element type", "::mlir::TensorType">;
+
 def KernelCallOp : EnzymeXLA_Op<"kernel_call", [
   AttrSizedOperandSegments, DeclareOpInterfaceMethods<SymbolUserOpInterface>,
   DeclareOpInterfaceMethods<CallOpInterface>,
@@ -77,7 +84,6 @@ def KernelCallOp : EnzymeXLA_Op<"kernel_call", [
     Variadic<AnyType>:$inputs,
     DefaultValuedStrAttr<StrAttr, "">:$backend_config,
     OptionalAttr<AnyAttr>:$operand_layouts,
-    OptionalAttr<AnyAttr>:$result_layouts,
     OptionalAttr<DictArrayAttr>:$arg_attrs,
     OptionalAttr<DictArrayAttr>:$res_attrs,
     DefaultValuedOptionalAttr<
@@ -94,9 +100,10 @@ def KernelCallOp : EnzymeXLA_Op<"kernel_call", [
     `threads` `in` `(` $blockx `,` $blocky `,` $blockz `)`
     `shmem` `=` $shmem ` `
     `(` $inputs `)`
-    attr-dict `:` functional-type($inputs, results)
+    prop-dict attr-dict `:` functional-type($inputs, results)
   }];
 
+  let hasVerifier = 1;
   let hasCanonicalizer = 1;
 }
 
@@ -137,6 +144,44 @@ def MemcpyOp : EnzymeXLA_Op<"memcpy"> {
   let hasCanonicalizer = 1;
 }
 
+def MemsetOp : EnzymeXLA_Op<"memset"> {
+  let summary = "GPU memset operation";
+
+  let description = [{
+    The `enzymexla.memset` operation fills the content of a memref with a value.
+  }];
+
+  let arguments = (ins Variadic<GPU_AsyncToken>:$asyncDependencies,
+      Arg<AnyMemRef, "", [MemWriteAt<0, FullEffect>]>:$target, AnyType:$value,
+      Index:$count);
+  let results = (outs Optional<GPU_AsyncToken>:$asyncToken);
+
+  let assemblyFormat = [{
+    custom<AsyncDependencies>(type($asyncToken), $asyncDependencies)
+    $target`,` $value `,` $count `:` type($target)`,` type($value) attr-dict
+  }];
+}
+
+def Memcpy2DOp : EnzymeXLA_Op<"memcpy2d"> {
+  let summary = "GPU memcpy2D operation";
+
+  let description = [{
+    The `enzymexla.memcpy2d` operation copies a 2D region from one memref to another.
+  }];
+
+  let arguments = (ins Variadic<GPU_AsyncToken>:$asyncDependencies,
+      Arg<AnyMemRef, "", [MemWriteAt<0, FullEffect>]>:$target, Index:$dpitch,
+      Arg<AnyMemRef, "", [MemReadAt<0, FullEffect>]>:$source, Index:$spitch,
+      Index:$width, Index:$height);
+  let results = (outs Optional<GPU_AsyncToken>:$asyncToken);
+
+  let assemblyFormat = [{
+    custom<AsyncDependencies>(type($asyncToken), $asyncDependencies)
+    $target`,` $dpitch `,` $source `,` $spitch `,` $width `,` $height `:` type($target)`,` type($source) attr-dict
+  }];
+  let hasCanonicalizer = 1;
+}
+
 def JITCallOp: EnzymeXLA_Op<"jit_call", [DeclareOpInterfaceMethods<SymbolUserOpInterface>, DeclareOpInterfaceMethods<CallOpInterface>, DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "JIT Call operation";
 
@@ -145,7 +190,6 @@ def JITCallOp: EnzymeXLA_Op<"jit_call", [DeclareOpInterfaceMethods<SymbolUserOpI
     Variadic<AnyType>:$inputs,
     DefaultValuedStrAttr<StrAttr, "">:$backend_config,
     OptionalAttr<AnyAttr>:$operand_layouts,
-    OptionalAttr<AnyAttr>:$result_layouts,
     OptionalAttr<DictArrayAttr>:$arg_attrs,
     OptionalAttr<DictArrayAttr>:$res_attrs,
     DefaultValuedOptionalAttr<
@@ -156,10 +200,104 @@ def JITCallOp: EnzymeXLA_Op<"jit_call", [DeclareOpInterfaceMethods<SymbolUserOpI
   let results = (outs Variadic<AnyType>);
 
   let assemblyFormat = [{
-    $fn ` ` `(` $inputs `)` attr-dict `:` functional-type($inputs, results)
+    $fn ` ` `(` $inputs `)` prop-dict attr-dict `:` functional-type($inputs, results)
   }];
 
+  let hasVerifier = 1;
   let hasCanonicalizer = 1;
+}
+
+def JITRegionOp : EnzymeXLA_Op<"jit_region", [
+  AffineScope,
+  AutomaticAllocationScope,
+  RecursiveMemoryEffects,
+  DeclareOpInterfaceMethods<InferTypeOpInterface>,
+  SingleBlockImplicitTerminator<"enzymexla::JITRegionYieldOp">
+]> {
+  let summary = "Region bridging immutable tensors to mutable memrefs";
+  let description = [{
+    Runs its single block on mutable buffers holding the values of its tensor
+    inputs. The block has one memref argument per input, with the input's
+    shape and element type; on entry it holds the input's contents. The block
+    may read and write these buffers freely: the input tensors are values and
+    are never modified.
+
+    Each result holds the contents of one of the buffers when the block exits,
+    and has the type of the corresponding input. As for `jit_call`, every
+    result maps to an input through an entry of `output_operand_aliases`: the
+    result `output_tuple_indices[0]` (or the only result, with empty
+    `output_tuple_indices`) is read from the buffer of the input
+    `operand_index`. The buffer of an input is read by at most one result.
+
+    `operand_attrs` and `result_attrs`, if present, hold one dictionary of
+    attributes per input and per result respectively. `arg_attrs`, if present,
+    holds one dictionary of attributes per block argument, like the argument
+    attributes of a function: e.g. `llvm.readonly` states that the block never
+    writes the buffer.
+
+    The body is an affine scope and an automatic allocation scope, as the body
+    of a function is: its arguments are valid affine symbols, and its allocas
+    are freed when it exits.
+
+    Example:
+
+    ```mlir
+    %r:2 = "enzymexla.jit_region"(%a, %b) <{
+      output_operand_aliases = [
+        #stablehlo.output_operand_alias<output_tuple_indices = [0],
+                                        operand_index = 0,
+                                        operand_tuple_indices = []>,
+        #stablehlo.output_operand_alias<output_tuple_indices = [1],
+                                        operand_index = 1,
+                                        operand_tuple_indices = []>
+      ]
+    }> ({
+    ^bb0(%ma: memref<4xf32, 1>, %mb: memref<4xf32, 1>):
+      ...
+      "enzymexla.jit_region_yield"() : () -> ()
+    }) : (tensor<4xf32>, tensor<4xf32>) -> (tensor<4xf32>, tensor<4xf32>)
+    ```
+  }];
+
+  let arguments = (ins
+    Variadic<HLO_Tensor>:$inputs,
+    OptionalAttr<AnyAttr>:$operand_layouts,
+    OptionalAttr<DictArrayAttr>:$operand_attrs,
+    OptionalAttr<DictArrayAttr>:$arg_attrs,
+    OptionalAttr<DictArrayAttr>:$result_attrs,
+    DefaultValuedOptionalAttr<
+        ArrayAttr, "{}">:$output_operand_aliases,
+    OptionalAttr<UnitAttr>:$xla_side_effect_free
+  );
+  let results = (outs Variadic<HLO_Tensor>);
+  let regions = (region SizedRegion<1>:$body);
+
+  let extraClassDeclaration = [{
+    Block *getBodyBlock() { return &getBody().front(); }
+
+    // The index of the input whose buffer the result `resultIndex` is read
+    // from.
+    unsigned getAliasedInputIndex(unsigned resultIndex);
+
+    // The result read from the buffer of the input `inputIndex`, if any.
+    OpResult getAliasingResult(unsigned inputIndex);
+
+    // The output_operand_aliases of a jit_region whose result `i` is read
+    // from the buffer of the input `inputIndices[i]`.
+    static ArrayAttr buildOutputOperandAliases(MLIRContext *context,
+                                               ArrayRef<int64_t> inputIndices);
+  }];
+
+  let hasVerifier = 1;
+  let hasRegionVerifier = 1;
+  let hasCanonicalizer = 1;
+}
+
+def JITRegionYieldOp : EnzymeXLA_Op<"jit_region_yield", [
+  Pure, ReturnLike, Terminator, HasParent<"JITRegionOp">
+]> {
+  let summary = "Terminator of a jit_region";
+  let assemblyFormat = "attr-dict";
 }
 
 def GetStreamOp : EnzymeXLA_Op<"get_stream", [Pure]> {
@@ -188,6 +326,7 @@ def GPUKernelAddressOp : EnzymeXLA_Op<"gpu_kernel_address", [Pure, DeclareOpInte
 }
 
 def GPUWrapperOp : EnzymeXLA_Op<"gpu_wrapper", [
+  DeclareOpInterfaceMethods<RegionBranchOpInterface, ["getSuccessorInputs"]>,
   RecursiveMemoryEffects,
   AffineScope,
   AutomaticAllocationScope,
@@ -205,24 +344,73 @@ let skipDefaultBuilders = 1;
 let builders = [OpBuilder<(ins "ValueRange" : $blockSizes)>, OpBuilder<(ins)>];
 }
 
+def TempAllocOp : EnzymeXLA_Op<"temp_alloc", [Symbol, SymbolName, SymbolVisibility, HasParent<"ModuleOp">]> {
+  let summary = "declare a module-owned persistent XLA allocation";
+  let description = [{
+    Declares uninitialized, statically shaped device storage allocated when
+    the module is initialized and freed when it is finalized. The declaration
+    must be private. Uses retrieve the allocation with `get_global_temp`;
+    accessing it does not allocate new storage.
+
+    The allocation belongs to the module's XLA runtime. Its contents are
+    mutable and shared by all uses, so callers must synchronize overlapping
+    accesses. The first write and subsequent updates remain explicit copies.
+    This operation does not move copies or computations across calls or loops.
+    Lowering currently requires an XLA backend and C-style memrefs.
+
+    Example:
+    ```mlir
+    enzymexla.temp_alloc "private" @bound : memref<i32, 1>
+    ```
+  }];
+  let arguments = (ins SymbolNameAttr:$sym_name,
+                       OptionalAttr<StrAttr>:$sym_visibility,
+                       TypeAttrOf<AnyMemRef>:$type);
+  let assemblyFormat = "($sym_visibility^)? $sym_name `:` $type attr-dict";
+  let hasVerifier = 1;
+}
+
+def GetGlobalTempOp : EnzymeXLA_Op<"get_global_temp", [
+    Pure, DeclareOpInterfaceMethods<SymbolUserOpInterface>]> {
+  let summary = "retrieve a persistent XLA allocation";
+  let description = [{
+    Returns the storage owned by a `temp_alloc` declaration. Repeated accesses
+    to the same symbol alias the same allocation; this operation is not an
+    allocation. The returned reference is borrowed and must not be freed or
+    used beyond the lifetime of the owning module's XLA runtime.
+
+    The allocation handle is stable even when the XLA runtime replaces the
+    underlying PJRT buffer after execution. Its contents are not constant.
+  }];
+  let arguments = (ins FlatSymbolRefAttr:$name);
+  let results = (outs AnyStaticShapeMemRef:$result);
+  let assemblyFormat = "$name `:` type($result) attr-dict";
+}
+
 def XLAWrapperOp : EnzymeXLA_Op<"xla_wrapper", [
   DeclareOpInterfaceMethods<SymbolUserOpInterface>,
   DeclareOpInterfaceMethods<CallOpInterface>,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
   let summary = "XLA Call operation";
-
-  let arguments = (ins
-    SymbolRefAttr:$fn,
-    Variadic<AnyType>:$inputs,
-    OptionalAttr<DictArrayAttr>:$arg_attrs,
-    OptionalAttr<DictArrayAttr>:$res_attrs
-  );
-
-  let assemblyFormat = [{
-    $fn ` ` `(` $inputs `)` attr-dict `:` functional-type($inputs, results)
+  let description = [{
+    Calls a raised function whose input/output pairs represent device buffers.
+    The corresponding function result replaces each buffer's contents. Trailing
+    specialized scalar inputs are compile-time values rather than device buffers.
   }];
 
+  let arguments = (ins SymbolRefAttr:$fn, Variadic<AnyType>:$inputs,
+      OptionalAttr<DictArrayAttr>:$arg_attrs,
+      OptionalAttr<DictArrayAttr>:$res_attrs,
+      // How many trailing inputs are scalars the runtime specializes the
+      // executable over, injected as compile-time constants per distinct value.
+      DefaultValuedAttr<I64Attr, "0">:$num_specialized);
+
+  let assemblyFormat = [{
+    $fn ` ` `(` $inputs `)` prop-dict attr-dict `:` functional-type($inputs, results)
+  }];
+
+  let hasCanonicalizer = 1;
 }
 
 def GPUErrorOp : EnzymeXLA_Op<"gpu_error", [
@@ -291,7 +479,7 @@ def StreamToTokenOp : EnzymeXLA_Op<"stream2token", [
 }
 
 def Memref2PointerOp : EnzymeXLA_Op<"memref2pointer", [
-  ViewLikeOpInterface, Pure
+  OffsetViewInterface, Pure
 ]> {
   let summary = "Extract and LLVM pointer from a MemRef";
 
@@ -300,14 +488,14 @@ def Memref2PointerOp : EnzymeXLA_Op<"memref2pointer", [
 
   let hasFolder = 1;
   let hasCanonicalizer = 1;
-  
+
   let extraClassDeclaration = [{
     ::mlir::Value getViewSource() { return getSource(); }
   }];
 }
 
 def Pointer2MemrefOp : EnzymeXLA_Op<"pointer2memref", [
-  ViewLikeOpInterface, Pure
+  OffsetViewInterface, Pure
 ]> {
   let summary = "Upgrade a pointer to a memref";
 
@@ -316,7 +504,8 @@ def Pointer2MemrefOp : EnzymeXLA_Op<"pointer2memref", [
 
   let hasFolder = 1;
   let hasCanonicalizer = 1;
-  
+  let hasVerifier = 1;
+
   let extraClassDeclaration = [{
     ::mlir::Value getViewSource() { return getSource(); }
   }];
@@ -347,7 +536,7 @@ def RotateOp : EnzymeXLA_Op<"rotate", [Pure, SameOperandsAndResultType]> {
   let description = [{
     Performs a left rotation (circular shift) along `dimension` by `amount` elements.
     Elements are shifted left, with the first `amount` elements wrapping around to the end.
-    
+
     i.e.:
     ```
     rotate([a, b, c, d, e], amount=2, dimension=0) → [c, d, e, a, b]
@@ -355,8 +544,8 @@ def RotateOp : EnzymeXLA_Op<"rotate", [Pure, SameOperandsAndResultType]> {
   }];
   let arguments = (ins
     HLO_Tensor:$operand,
-    SI32Attr:$amount,
-    SI32Attr:$dimension
+    I32Attr:$amount,
+    I32Attr:$dimension
   );
   let hasFolder = 1;
   let results = (outs HLO_Tensor:$result);
@@ -370,7 +559,7 @@ def MultiRotateOp : EnzymeXLA_Op<"multi_rotate", [Pure]> {
     - L results for left rotations (from L to 1)
     - 1 result for no rotation (amount=0)
     - R results for right rotations (from 1 to R)
-    
+
     For example, with left_amount=2 and right_amount=2:
     results[0] = rotate left by 2
     results[1] = rotate left by 1
@@ -380,9 +569,9 @@ def MultiRotateOp : EnzymeXLA_Op<"multi_rotate", [Pure]> {
   }];
   let arguments = (ins
     HLO_Tensor:$operand,
-    SI32Attr:$dimension,
-    SI32Attr:$left_amount,
-    SI32Attr:$right_amount
+    I32Attr:$dimension,
+    I32Attr:$left_amount,
+    I32Attr:$right_amount
   );
   let results = (outs Variadic<HLO_Tensor>:$results);
   let hasVerifier = 1;
@@ -396,10 +585,10 @@ def MultiSliceOp : EnzymeXLA_Op<"multi_slice", [Pure]> {
     Given amount=N, it produces N+1 results:
     - Result 0 is the slice at the base start/limit indices
     - Result i is the slice shifted by i along the specified dimension
-    
+
     The slice parameters (start_indices, limit_indices, strides) define the first slice.
     Each subsequent result is offset by +1 along the specified dimension.
-    
+
     To achieve the old left/right semantics: if you previously had left_amount=L and
     right_amount=R, set amount=L+R and shift start_indices[dim] left by L.
   }];
@@ -408,8 +597,28 @@ def MultiSliceOp : EnzymeXLA_Op<"multi_slice", [Pure]> {
     DenseI64ArrayAttr:$start_indices,
     DenseI64ArrayAttr:$limit_indices,
     DenseI64ArrayAttr:$strides,
-    SI32Attr:$dimension,
-    SI32Attr:$amount
+    I32Attr:$dimension,
+    I32Attr:$amount
+  );
+  let results = (outs Variadic<HLO_Tensor>:$results);
+  let hasVerifier = 1;
+}
+
+def MultiPadOp : EnzymeXLA_Op<"multi_pad", [Pure]> {
+  let summary = "Produces multiple padded versions of the input tensor with constant total padding";
+  let description = [{
+    MultiPad operation produces multiple padded versions of the input tensor.
+    Given dimension=D and amount=A, it produces A + 1 results.
+    The i-th result corresponds to padding along dimension D by:
+    - Low side: i
+    - High side: A - i
+    Other dimensions are not padded.
+  }];
+  let arguments = (ins
+    HLO_Tensor:$operand,
+    HLO_Tensor:$padding_value,
+    I32Attr:$dimension,
+    I64Attr:$amount
   );
   let results = (outs Variadic<HLO_Tensor>:$results);
   let hasVerifier = 1;
@@ -429,6 +638,7 @@ def WrapOp: EnzymeXLA_Op<
   );
 
   let hasFolder = 1;
+  let hasVerifier = 1;
   let results = (outs HLO_Tensor:$result);
 }
 
@@ -504,7 +714,41 @@ def CommRegionOp : EnzymeXLA_Op<"comm_region", [
 
 // Linear Algebra Ops
 
-def SymmOp: EnzymeXLA_Op<"blas.symm", [Pure, SameOperandsAndResultElementType]> {
+def GemmOp : EnzymeXLA_Op<"blas.gemm", [Pure, SameOperandsAndResultElementType]> {
+  let summary = "(Batch) Matrix multiplication with optional transposition of the inputs";
+
+  let description = [{
+    C := alpha*op(A)*op(B) + beta*C"
+  }];
+
+  let arguments = (ins
+    TensorFloat:$alpha,
+    HLO_Tensor:$A,
+    HLO_Tensor:$B,
+    TensorFloat:$beta,
+    HLO_Tensor:$C,
+    DefaultValuedAttr<EnzymeXLA_LapackTransposeAttr, "::mlir::enzymexla::LapackTranspose::none">:$transa,
+    DefaultValuedAttr<EnzymeXLA_LapackTransposeAttr, "::mlir::enzymexla::LapackTranspose::none">:$transb
+  );
+
+  let results = (outs
+    HLO_Tensor: $output
+  );
+
+  let assemblyFormat = [{
+    $alpha `,` $A `,` $B `,` $beta `,` $C prop-dict attr-dict `:` functional-type(operands, results)
+  }];
+
+  let hasVerifier = 1;
+
+  let builders = [
+    OpBuilder<(ins "Value":$A, "Value":$B,
+      CArg<"enzymexla::LapackTranspose", "enzymexla::LapackTranspose::none">:$transa,
+      CArg<"enzymexla::LapackTranspose", "enzymexla::LapackTranspose::none">:$transb)>
+  ];
+}
+
+def SymmOp : EnzymeXLA_Op<"blas.symm", [Pure, SameOperandsAndResultElementType]> {
   let summary = "Multiplication involving a symmetric matrix";
 
   let description = [{
@@ -526,7 +770,7 @@ def SymmOp: EnzymeXLA_Op<"blas.symm", [Pure, SameOperandsAndResultElementType]> 
   );
 
   let assemblyFormat = [{
-    $A `,` $B `,` $C `,` $alpha `,` $beta attr-dict `:` functional-type(operands, results)
+    $A `,` $B `,` $C `,` $alpha `,` $beta prop-dict attr-dict `:` functional-type(operands, results)
   }];
 }
 
@@ -564,7 +808,7 @@ def SyrkOp: EnzymeXLA_Op<"blas.syrk", [Pure, SameOperandsAndResultElementType]> 
   );
 
   let assemblyFormat = [{
-    $A `,` $C `,` $alpha `,` $beta attr-dict `:` functional-type(operands, results)
+    $A `,` $C `,` $alpha `,` $beta prop-dict attr-dict `:` functional-type(operands, results)
   }];
 
   let hasVerifier = 1;
@@ -585,7 +829,8 @@ def TrmmOp: EnzymeXLA_Op<"blas.trmm", [Pure, SameOperandsAndResultElementType]> 
     TensorFloat:$alpha,
     EnzymeXLA_LapackSideAttr:$side,
     EnzymeXLA_LapackUploAttr:$uplo,
-    EnzymeXLA_LapackTransposeAttr:$transpose
+    EnzymeXLA_LapackTransposeAttr:$transpose,
+    UnitAttr:$unit_diagonal
   );
 
   let results = (outs
@@ -593,8 +838,70 @@ def TrmmOp: EnzymeXLA_Op<"blas.trmm", [Pure, SameOperandsAndResultElementType]> 
   );
 
   let assemblyFormat = [{
-    $A `,` $B `,` $alpha `,` attr-dict `:` functional-type(operands, results)
+    $A `,` $B `,` $alpha prop-dict attr-dict `:` functional-type(operands, results)
   }];
+}
+
+def TrsmOp : EnzymeXLA_Op<"blas.trsm", [Pure]> {
+  let summary = "Triangular matrix-matrix solve operation";
+  let description = [{
+    Solves op(A) * X = alpha * B, or X * op(A) = alpha * B, where alpha is a scalar,
+    X and B are m x n matrices, A is a unit, or non-unit, upper or lower triangular
+    matrix, and op(A) is one of op(A) = A, or op(A) = A^T or A^H.
+  }];
+
+  let arguments = (ins
+    TensorFloat:$alpha,
+    HLO_Tensor:$A,
+    HLO_Tensor:$B,
+    EnzymeXLA_LapackSideAttr:$side,
+    EnzymeXLA_LapackUploAttr:$uplo,
+    EnzymeXLA_LapackTransposeAttr:$transa,
+    UnitAttr:$unit_diagonal
+  );
+
+  let results = (outs
+    HLO_Tensor:$output
+  );
+
+  let assemblyFormat = [{
+    $alpha `,` $A `,` $B prop-dict attr-dict `:` functional-type(operands, results)
+  }];
+}
+
+def TridiagonalSolveOp: EnzymeXLA_Op<"linalg.tridiagonal_solve", [Pure]> {
+  let summary = "Computes the solution of a tridiagonal linear system.";
+  let description = [{Computes the solution of a tridiagonal linear system.
+  Parameters:
+  dl: A batch of vectors with shape [..., m]. The lower diagonal of A:
+    dl[i] := A[i, i-1] for i in [0,m). Note that dl[0] = 0.
+  d: A batch of vectors with shape [..., m]. The middle diagonal of A:
+    d[i]  := A[i, i] for i in [0,m).
+  du: A batch of vectors with shape [..., m]. The upper diagonal of A:
+    du[i] := A[i, i+1] for i in [0,m). Note that du[m-1] = 0.
+  b: Right hand side matrix with shape [..., m, nrhs].
+
+  Returns the solution X with the same shape as b, and info with shape [...],
+  which is non-zero for the systems that could not be solved.
+  }];
+
+  let arguments = (ins
+    HLO_Tensor:$dl,
+    HLO_Tensor:$d,
+    HLO_Tensor:$du,
+    HLO_Tensor:$B
+  );
+
+  let results = (outs
+    HLO_Tensor:$X,
+    HLO_Tensor:$info
+  );
+
+  let assemblyFormat = [{
+    $dl `,` $d `,` $du `,` $B attr-dict `:` functional-type(operands, results)
+  }];
+
+  let hasVerifier = 1;
 }
 
 def LUFactorizationOp: EnzymeXLA_Op<"linalg.lu", [Pure]> {
@@ -633,13 +940,13 @@ def QRFactorizationOp: EnzymeXLA_Op<"linalg.qr", [Pure]> {
   }];
 
   let arguments = (ins
-    HLO_Tensor:$input,
-    DefaultValuedAttr<EnzymeXLA_QrAlgorithmAttr, "mlir::enzymexla::QrAlgorithm::geqrf">:$algorithm
+    HLO_Tensor:$input
   );
 
   let results = (outs
     HLO_Tensor:$Q,
-    HLO_Tensor:$R
+    HLO_Tensor:$R,
+    HLO_Tensor:$info
   );
 
   let assemblyFormat = [{
@@ -664,7 +971,7 @@ def SVDFactorizationOp : EnzymeXLA_Op<"linalg.svd", [Pure]> {
   );
 
   let assemblyFormat = [{
-    $input attr-dict `:` functional-type($input, results)
+    $input prop-dict attr-dict `:` functional-type($input, results)
   }];
 }
 
@@ -718,7 +1025,7 @@ def GeqrtOp : EnzymeXLA_Op<"lapack.geqrt", [Pure]> {
   );
 
   let assemblyFormat = [{
-    $input attr-dict `:` functional-type($input, results)
+    $input prop-dict attr-dict `:` functional-type($input, results)
   }];
 }
 
@@ -744,6 +1051,8 @@ def OrgqrOp : EnzymeXLA_Op<"lapack.orgqr", [Pure]> {
   let assemblyFormat = [{
     $input `,` $tau attr-dict `:` functional-type(operands, results)
   }];
+
+  let hasVerifier = 1;
 }
 
 def OrmqrOp : EnzymeXLA_Op<"lapack.ormqr", [Pure]> {
@@ -769,7 +1078,7 @@ def OrmqrOp : EnzymeXLA_Op<"lapack.ormqr", [Pure]> {
   );
 
   let assemblyFormat = [{
-    $A `,` $tau `,` $C attr-dict `:` functional-type(operands, results)
+    $A `,` $tau `,` $C prop-dict attr-dict `:` functional-type(operands, results)
   }];
 }
 
@@ -796,7 +1105,7 @@ def GemqrtOp : EnzymeXLA_Op<"lapack.gemqrt", [Pure]> {
   );
 
   let assemblyFormat = [{
-    $V `,` $T `,` $C attr-dict `:` functional-type(operands, results)
+    $V `,` $T `,` $C prop-dict attr-dict `:` functional-type(operands, results)
   }];
 }
 
@@ -851,7 +1160,7 @@ def GesddOp : EnzymeXLA_Op<"lapack.gesdd", [Pure]> {
   );
 
   let assemblyFormat = [{
-    $input attr-dict `:` functional-type($input, results)
+    $input prop-dict attr-dict `:` functional-type($input, results)
   }];
 }
 
@@ -872,7 +1181,7 @@ def GesvdOp : EnzymeXLA_Op<"lapack.gesvd", [Pure]> {
   );
 
   let assemblyFormat = [{
-    $input attr-dict `:` functional-type($input, results)
+    $input prop-dict attr-dict `:` functional-type($input, results)
   }];
 }
 
@@ -893,7 +1202,55 @@ def GesvjOp : EnzymeXLA_Op<"lapack.gesvj", [Pure]> {
   );
 
   let assemblyFormat = [{
-    $input attr-dict `:` functional-type($input, results)
+    $input prop-dict attr-dict `:` functional-type($input, results)
+  }];
+}
+
+def GtsvOp : EnzymeXLA_Op<"lapack.gtsv", [Pure]> {
+  let summary = "Solves a general tridiagonal linear system.";
+
+  let description = [{
+    This operation is modeled after LAPACK's *GTSV routines. Unlike LAPACK,
+    all three diagonals have the same length m as the system: dl[0] and
+    du[m-1] are ignored.
+
+    `dl`, `d` and `du` have shape [..., m] and `B` has shape [..., m, nrhs].
+    `info` has shape [...] and is non-zero for the systems that could not be
+    solved.
+  }];
+
+  let arguments = (ins
+    HLO_Tensor:$dl,
+    HLO_Tensor:$d,
+    HLO_Tensor:$du,
+    HLO_Tensor:$B
+  );
+
+  let results = (outs
+    HLO_Tensor:$X,
+    HLO_Tensor:$info
+  );
+
+  let assemblyFormat = [{
+    $dl `,` $d `,` $du `,` $B attr-dict `:` functional-type(operands, results)
+  }];
+}
+
+def PotrfOp : EnzymeXLA_Op<"lapack.potrf", [Pure]> {
+  let summary = "Cholesky factorization of symmetric/Hermitian positive-definite matrix";
+
+  let arguments = (ins
+    HLO_Tensor:$input,
+    EnzymeXLA_LapackUploAttr:$uplo
+  );
+
+  let results = (outs
+    HLO_Tensor:$output,
+    HLO_Tensor:$info
+  );
+
+  let assemblyFormat = [{
+    $input prop-dict attr-dict `:` functional-type(operands, results)
   }];
 }
 
@@ -901,12 +1258,12 @@ def GesvjOp : EnzymeXLA_Op<"lapack.gesvj", [Pure]> {
 
 def BesselJOp : EnzymeXLA_Op<"special.besselj", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Bessel function of the first kind of order nu at z";
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -914,12 +1271,12 @@ def BesselJOp : EnzymeXLA_Op<"special.besselj", [Pure, AllTypesMatch<["z", "res"
 
 def BesselJXOp : EnzymeXLA_Op<"special.besseljx", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Scaled Bessel function of the first kind of order nu at z";
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -927,12 +1284,12 @@ def BesselJXOp : EnzymeXLA_Op<"special.besseljx", [Pure, AllTypesMatch<["z", "re
 
 def SphericalBesselJOp : EnzymeXLA_Op<"special.sphericalbesselj", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Spherical Bessel function of the first kind of order nu at z";
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -940,12 +1297,12 @@ def SphericalBesselJOp : EnzymeXLA_Op<"special.sphericalbesselj", [Pure, AllType
 
 def BesselYOp : EnzymeXLA_Op<"special.bessely", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Bessel function of the second kind of order nu at z";
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -953,12 +1310,12 @@ def BesselYOp : EnzymeXLA_Op<"special.bessely", [Pure, AllTypesMatch<["z", "res"
 
 def BesselYXOp : EnzymeXLA_Op<"special.besselyx", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Scaled Bessel function of the second kind of order nu at z";
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -966,12 +1323,12 @@ def BesselYXOp : EnzymeXLA_Op<"special.besselyx", [Pure, AllTypesMatch<["z", "re
 
 def SphericalBesselYOp : EnzymeXLA_Op<"special.sphericalbessely", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Spherical Bessel function of the second kind of order nu at z";
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -979,19 +1336,19 @@ def SphericalBesselYOp : EnzymeXLA_Op<"special.sphericalbessely", [Pure, AllType
 
 def BesselHOp : EnzymeXLA_Op<"special.besselh", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Bessel function of the third kind (Hankel function) of order nu at z";
-  
+
   let description = [{
     Computes the Bessel function of the third kind, also known as the Hankel
     function. The parameter k must be either 1 or 2, selecting between Hankel
     functions of the first kind (H1) and second kind (H2).
   }];
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$k,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -999,12 +1356,12 @@ def BesselHOp : EnzymeXLA_Op<"special.besselh", [Pure, AllTypesMatch<["z", "res"
 
 def HankelH1XOp : EnzymeXLA_Op<"special.hankelh1x", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Scaled Hankel function of the first kind of order nu at z";
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -1012,12 +1369,12 @@ def HankelH1XOp : EnzymeXLA_Op<"special.hankelh1x", [Pure, AllTypesMatch<["z", "
 
 def HankelH2XOp : EnzymeXLA_Op<"special.hankelh2x", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Scaled Hankel function of the second kind of order nu at z";
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -1025,12 +1382,12 @@ def HankelH2XOp : EnzymeXLA_Op<"special.hankelh2x", [Pure, AllTypesMatch<["z", "
 
 def BesselIOp : EnzymeXLA_Op<"special.besseli", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Modified Bessel function of the first kind of order nu at z";
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -1038,12 +1395,12 @@ def BesselIOp : EnzymeXLA_Op<"special.besseli", [Pure, AllTypesMatch<["z", "res"
 
 def BesselIXOp : EnzymeXLA_Op<"special.besselix", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Scaled modified Bessel function of the first kind of order nu at z";
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -1051,12 +1408,12 @@ def BesselIXOp : EnzymeXLA_Op<"special.besselix", [Pure, AllTypesMatch<["z", "re
 
 def BesselKOp : EnzymeXLA_Op<"special.besselk", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Modified Bessel function of the second kind of order nu at z";
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -1064,12 +1421,12 @@ def BesselKOp : EnzymeXLA_Op<"special.besselk", [Pure, AllTypesMatch<["z", "res"
 
 def BesselKXOp : EnzymeXLA_Op<"special.besselkx", [Pure, AllTypesMatch<["z", "res"]>, Elementwise]> {
   let summary = "Scaled modified Bessel function of the second kind of order nu at z";
-  
+
   let arguments = (ins
     HLO_Tensor:$nu,
     HLO_Tensor:$z
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
@@ -1077,25 +1434,25 @@ def BesselKXOp : EnzymeXLA_Op<"special.besselkx", [Pure, AllTypesMatch<["z", "re
 
 def JincOp : EnzymeXLA_Op<"special.jinc", [Pure, SameOperandsAndResultType, Elementwise]> {
   let summary = "Jinc function (sombrero/besinc): scaled Bessel function of the first kind divided by x";
-  
+
   let description = [{
     Computes the jinc function, also known as the sombrero or besinc function.
     It is defined as J1(pi*x) / (2*x) where J1 is the Bessel function of the
     first kind of order 1. At x=0, the function evaluates to pi/4.
   }];
-  
+
   let arguments = (ins
     HLO_Tensor:$x
   );
-  
+
   let results = (outs
     HLO_Tensor:$res
   );
 }
 
-// Machine Learning Ops
+// Math Primitive Ops
 
-def GeluOp: EnzymeXLA_Op<"ml.gelu", [Pure, SameOperandsAndResultType, Elementwise]> {
+def GeluOp: EnzymeXLA_Op<"math.gelu", [Pure, SameOperandsAndResultType, Elementwise]> {
   let summary = "Computes the GELU activation function";
 
   let arguments = (ins
@@ -1110,7 +1467,7 @@ def GeluOp: EnzymeXLA_Op<"ml.gelu", [Pure, SameOperandsAndResultType, Elementwis
   }];
 }
 
-def ReluOp: EnzymeXLA_Op<"ml.relu", [Pure, SameOperandsAndResultType, Elementwise]> {
+def ReluOp: EnzymeXLA_Op<"math.relu", [Pure, SameOperandsAndResultType, Elementwise]> {
   let summary = "Computes the RELU activation function";
 
   let arguments = (ins
@@ -1122,6 +1479,259 @@ def ReluOp: EnzymeXLA_Op<"ml.relu", [Pure, SameOperandsAndResultType, Elementwis
   let assemblyFormat = [{
     $input attr-dict `:` functional-type($input, results)
   }];
+}
+
+def FMulAddOp: EnzymeXLA_Op<"math.fmuladd", [Pure, SameOperandsAndResultType, Elementwise]> {
+  let summary = "Multiply-add that may, but need not, be fused";
+
+  let description = [{
+    Carries the semantics of the `llvm.fmuladd` intrinsic through the round
+    trip: compute `a * b + c`, fused into a single rounding only when the
+    target can do so profitably, otherwise as an ordinary multiply and add.
+    This is a *permission* to fuse, unlike `math.fma`, whose single rounding
+    is required and whose honest lowering on a target without FMA units is a
+    libm call. Raised from `llvm.intr.fmuladd`; lowered back to the same.
+  }];
+
+  let arguments = (ins
+    FloatLike:$a,
+    FloatLike:$b,
+    FloatLike:$c
+  );
+
+  let results = (outs FloatLike:$result);
+
+  let assemblyFormat = [{
+    $a `,` $b `,` $c attr-dict `:` type($result)
+  }];
+}
+
+def TGammaOp: EnzymeXLA_Op<"math.tgamma", [Pure, SameOperandsAndResultType, Elementwise]> {
+  let summary = "Computes the true gamma function";
+
+  let arguments = (ins
+    FloatLike:$input
+  );
+
+  let results = (outs FloatLike:$result);
+
+  let assemblyFormat = [{
+    $input attr-dict `:` functional-type($input, results)
+  }];
+}
+
+def LGammaOp: EnzymeXLA_Op<"math.lgamma", [Pure, SameOperandsAndResultType, Elementwise]> {
+  let summary = "Computes the log-gamma function";
+
+  let arguments = (ins
+    FloatLike:$input
+  );
+
+  let results = (outs FloatLike:$result);
+
+  let assemblyFormat = [{
+    $input attr-dict `:` functional-type($input, results)
+  }];
+}
+
+def SoftplusOp: EnzymeXLA_Op<"math.softplus", [Pure, SameOperandsAndResultType, Elementwise]> {
+  let summary = "Computes the Softplus activation function";
+
+  let arguments = (ins
+    TensorFloatAnyRank:$input
+  );
+
+  let results = (outs TensorFloatAnyRank:$result);
+
+  let assemblyFormat = [{
+    $input attr-dict `:` functional-type($input, results)
+  }];
+}
+
+def EluOp: EnzymeXLA_Op<"math.elu", [Pure, SameOperandsAndResultType, Elementwise]> {
+  let summary = "Computes the ELU activation function";
+
+  let description = [{
+    Exponential linear unit:
+
+      elu(x) = x                    if x > 0
+             = alpha * (exp(x) - 1) otherwise
+
+    Keeping this as a single op (rather than a select over an exponential)
+    lets the derivative avoid evaluating exp on the positive branch, where it
+    would overflow and poison the gradient with 0 * inf = NaN.
+  }];
+
+  let arguments = (ins
+    TensorFloatAnyRank:$input,
+    F64Attr:$alpha
+  );
+
+  let results = (outs TensorFloatAnyRank:$result);
+
+  let assemblyFormat = [{
+    $input `,` `alpha` `=` $alpha attr-dict `:` functional-type($input, results)
+  }];
+}
+
+def SeluOp: EnzymeXLA_Op<"math.selu", [Pure, SameOperandsAndResultType, Elementwise]> {
+  let summary = "Computes the SELU activation function";
+
+  let description = [{
+    Scaled exponential linear unit, with the self-normalizing constants of
+    Klambauer et al. (2017):
+
+      selu(x) = lambda * x                    if x > 0
+              = lambda * alpha * (exp(x) - 1) otherwise
+
+    where lambda = 1.0507009873554805 and alpha = 1.6732632423543772.
+  }];
+
+  let arguments = (ins
+    TensorFloatAnyRank:$input
+  );
+
+  let results = (outs TensorFloatAnyRank:$result);
+
+  let assemblyFormat = [{
+    $input attr-dict `:` functional-type($input, results)
+  }];
+}
+
+def CeluOp: EnzymeXLA_Op<"math.celu", [Pure, SameOperandsAndResultType, Elementwise]> {
+  let summary = "Computes the CELU activation function";
+
+  let description = [{
+    Continuously differentiable exponential linear unit (Barron, 2017):
+
+      celu(x) = x                            if x > 0
+              = alpha * (exp(x / alpha) - 1) otherwise
+  }];
+
+  let arguments = (ins
+    TensorFloatAnyRank:$input,
+    F64Attr:$alpha
+  );
+
+  let results = (outs TensorFloatAnyRank:$result);
+
+  let assemblyFormat = [{
+    $input `,` `alpha` `=` $alpha attr-dict `:` functional-type($input, results)
+  }];
+}
+
+def HypotOp: EnzymeXLA_Op<"math.hypot", [Pure, SameOperandsAndResultType, Elementwise]> {
+  let summary = "Computes the hypot function (sqrt(x^2 + y^2))";
+
+  let arguments = (ins
+    FloatLike:$lhs,
+    FloatLike:$rhs
+  );
+
+  let results = (outs FloatLike:$result);
+
+  let assemblyFormat = [{
+    $lhs `,` $rhs attr-dict `:` functional-type(operands, results)
+  }];
+}
+
+def SincOp: EnzymeXLA_Op<"math.sinc", [Pure, SameOperandsAndResultType, Elementwise]> {
+  let summary = "Computes the normalized sinc function (sin(pi * x) / (pi * x))";
+
+  let arguments = (ins
+    TensorFloatAnyRank:$input
+  );
+
+  let results = (outs TensorFloatAnyRank:$result);
+
+  let assemblyFormat = [{
+    $input attr-dict `:` functional-type($input, results)
+  }];
+}
+
+def CoscOp: EnzymeXLA_Op<"math.cosc", [Pure, SameOperandsAndResultType, Elementwise]> {
+  let summary = "Computes the normalized cosc function (cos(pi * x) / x - sin(pi * x) / (pi * x^2))";
+
+  let arguments = (ins
+    TensorFloatAnyRank:$input
+  );
+
+  let results = (outs TensorFloatAnyRank:$result);
+
+  let assemblyFormat = [{
+    $input attr-dict `:` functional-type($input, results)
+  }];
+}
+
+// Machine Learning Ops
+
+def AttentionOp : EnzymeXLA_Op<"ml.attention", [Pure, AttrSizedOperandSegments]> {
+  let summary = "Scaled dot-product attention operation";
+  let description = [{
+    Computes scaled dot-product attention in BTNH layout:
+    - query: (B, T, N_q, D_qk)
+    - key: (B, S, N_kv, D_qk)
+    - value: (B, S, N_kv, D_v)
+    - bias (optional): broadcastable to (B, N_q, T, S)
+    - mask (optional): boolean tensor (i1) broadcastable to (B, N_q, T, S), where true means attend and false means mask out (-inf)
+    - q_lengths (optional): (B,) integer tensor of valid query sequence lengths
+    - kv_lengths (optional): (B,) integer tensor of valid key/value sequence lengths
+
+    Returns:
+    - output: (B, T, N_q, D_v)
+    - lse: (B, N_q, T) log-sum-exp of attention scores per query
+  }];
+
+  let arguments = (ins
+    HLO_Tensor:$query,
+    HLO_Tensor:$key,
+    HLO_Tensor:$value,
+    Optional<HLO_Tensor>:$bias,
+    Optional<HLO_Tensor>:$mask,
+    Optional<HLO_Tensor>:$q_lengths,
+    Optional<HLO_Tensor>:$kv_lengths,
+    F64Attr:$scale,
+    DefaultValuedAttr<BoolAttr, "false">:$is_causal
+  );
+
+  let results = (outs
+    HLO_Tensor:$output,
+    HLO_Tensor:$lse
+  );
+
+  let hasVerifier = 1;
+}
+
+def AttentionGradOp : EnzymeXLA_Op<"ml.attention_grad", [Pure, AttrSizedOperandSegments]> {
+  let summary = "Backward pass for scaled dot-product attention";
+  let description = [{
+    Computes gradients of scaled dot-product attention in BTNH layout given the
+    forward inputs, forward output, log-sum-exp (lse), and output cotangent (d_output).
+  }];
+
+  let arguments = (ins
+    HLO_Tensor:$query,
+    HLO_Tensor:$key,
+    HLO_Tensor:$value,
+    HLO_Tensor:$output,
+    HLO_Tensor:$lse,
+    HLO_Tensor:$d_output,
+    Optional<HLO_Tensor>:$bias,
+    Optional<HLO_Tensor>:$mask,
+    Optional<HLO_Tensor>:$q_lengths,
+    Optional<HLO_Tensor>:$kv_lengths,
+    F64Attr:$scale,
+    DefaultValuedAttr<BoolAttr, "false">:$is_causal
+  );
+
+  let results = (outs
+    HLO_Tensor:$d_query,
+    HLO_Tensor:$d_key,
+    HLO_Tensor:$d_value,
+    Optional<HLO_Tensor>:$d_bias
+  );
+
+  let hasVerifier = 1;
 }
 
 def CacheLoadOp : EnzymeXLA_Op<"cacheload"> {
@@ -1210,7 +1820,7 @@ def MPISendOp : EnzymeXLA_Op<"mpi.send", []> {
     EnzymeXLA_MPIDatatypeAttr:$datatype
   );
 
-  let assemblyFormat = "`(` operands `)` attr-dict `:` type(operands)";
+  let assemblyFormat = "`(` operands `)` prop-dict attr-dict `:` type(operands)";
 }
 
 def MPIRecvOp : EnzymeXLA_Op<"mpi.recv", []> {
@@ -1229,7 +1839,7 @@ def MPIRecvOp : EnzymeXLA_Op<"mpi.recv", []> {
     outs AnyTensor : $outbuf
   );
 
-  let assemblyFormat = "`(` operands `)` attr-dict `:` functional-type(operands, results)";
+  let assemblyFormat = "`(` operands `)` prop-dict attr-dict `:` functional-type(operands, results)";
 }
 
 def MPIIsendOp : EnzymeXLA_Op<"mpi.isend", []> {
@@ -1245,10 +1855,10 @@ def MPIIsendOp : EnzymeXLA_Op<"mpi.isend", []> {
   );
 
   let results = (
-    outs TensorOf<[I64]> : $request
+    outs TensorOf<[I32]> : $request
   );
 
-  let assemblyFormat = "`(` operands `)` attr-dict `:` functional-type(operands, results)";
+  let assemblyFormat = "`(` operands `)` prop-dict attr-dict `:` functional-type(operands, results)";
 }
 
 def MPIIrecvOp : EnzymeXLA_Op<"mpi.irecv", []> {
@@ -1265,16 +1875,28 @@ def MPIIrecvOp : EnzymeXLA_Op<"mpi.irecv", []> {
 
   let results = (
     outs AnyTensor : $outbuf,
-    TensorOf<[I64]> : $request
+    TensorOf<[I32]> : $request
   );
 
-  let assemblyFormat = "`(` operands `)` attr-dict `:` functional-type(operands, results)";
+  let assemblyFormat = "`(` operands `)` prop-dict attr-dict `:` functional-type(operands, results)";
 }
 
 def MPIWaitOp : EnzymeXLA_Op<"mpi.wait", []> {
   let summary = "Equivalent to "
                 "`MPI_Wait(&request, &status)`";
-  let arguments = (ins TensorOf<[I64]> : $request);
+  let arguments = (ins TensorOf<[I32]> : $request);
+  let assemblyFormat = "`(` operands `)` attr-dict `:` type(operands)";
+}
+
+def MPIWaitallOp : EnzymeXLA_Op<"mpi.waitall", []> {
+  let summary = "Equivalent to "
+                "`MPI_Waitall(&request, &status)`";
+
+  let arguments = (
+    ins TensorOf<[I32]> : $count,
+    TensorOf<[I32]> : $request
+  );
+
   let assemblyFormat = "`(` operands `)` attr-dict `:` type(operands)";
 }
 
@@ -1294,7 +1916,25 @@ def MPIAllreduceOp : EnzymeXLA_Op<"mpi.allreduce", []> {
     outs AnyTensor : $outbuf
   );
 
-  let assemblyFormat = "`(` operands `)` attr-dict `:` functional-type(operands, results)";
+  let assemblyFormat = "`(` operands `)` prop-dict attr-dict `:` functional-type(operands, results)";
+}
+
+def MPIBcastOp : EnzymeXLA_Op<"mpi.bcast", []> {
+  let summary = "Equivalent to "
+                "`MPI_Bcast(&buf, count, datatype, root, MPI_COMM_WORLD)`";
+
+  let arguments = (
+    ins AnyTensor : $inbuf,
+    TensorOf<[I32]> : $count,
+    TensorOf<[I32]> : $root,
+    EnzymeXLA_MPIDatatypeAttr:$datatype
+  );
+
+  let results = (
+    outs AnyTensor : $outbuf
+  );
+
+  let assemblyFormat = "`(` operands `)` prop-dict attr-dict `:` functional-type(operands, results)";
 }
 
 #endif // ENZYMEXLA_OPS

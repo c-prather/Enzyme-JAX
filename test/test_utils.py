@@ -2,6 +2,8 @@ import os
 import subprocess
 import tempfile
 import ctypes
+import glob
+import platform
 
 
 def _has_cuda():
@@ -253,7 +255,39 @@ from absl.testing import absltest  # noqa: E402
 # import absl.logging
 # absl.logging.set_verbosity(logging.INFO)
 
-argv = ("-I/usr/include/c++/11", "-I/usr/include/x86_64-linux-gnu/c++/11")
+
+def get_cpp_include_args():
+    cpp_dir = "/usr/include/c++"
+    if not os.path.isdir(cpp_dir):
+        return ()
+
+    versions = [d for d in os.listdir(cpp_dir) if d.isdigit()]
+    if not versions:
+        return ()
+
+    latest_version = sorted(versions, key=int)[-1]
+    paths = [os.path.join(cpp_dir, latest_version)]
+
+    arch_dirs = glob.glob(f"/usr/include/*-linux-gnu/c++/{latest_version}")
+    if arch_dirs:
+        paths.append(arch_dirs[0])
+    else:
+        # Fallback to checking for specific known dirs if glob fails
+        arch = platform.machine()
+        if arch == "x86_64" and os.path.isdir(
+            f"/usr/include/x86_64-linux-gnu/c++/{latest_version}"
+        ):
+            paths.append(f"/usr/include/x86_64-linux-gnu/c++/{latest_version}")
+        elif arch == "aarch64" and os.path.isdir(
+            f"/usr/include/aarch64-linux-gnu/c++/{latest_version}"
+        ):
+            paths.append(f"/usr/include/aarch64-linux-gnu/c++/{latest_version}")
+
+    return tuple(f"-I{p}" for p in paths)
+
+
+argv = get_cpp_include_args()
+
 
 CurBackends = []
 AllBackends = []
@@ -321,6 +355,7 @@ select_op_canon<16>(1024);
 add_simplify<16>;
 sub_simplify<16>;
 and_simplify<16>;
+reduce_or_and_pad;
 max_simplify<16>;
 min_simplify<16>;
 or_simplify<16>;
@@ -350,6 +385,7 @@ slice_elementwise<1>;
 slice_pad<1>;
 dot_reshape_dot<1>;
 concat_const_prop<1>(1024);
+reduce_or_and;
 concat_fuse<1>;
 pad_reshape_pad<1>;
 pad_pad<1>;
@@ -851,3 +887,7 @@ class EnzymeJaxTest(absltest.TestCase):
                         self.pretty_print_table(
                             name, pname, backend, "BothRev", runtime
                         )
+
+
+class EnzymeJaxBenchmark(EnzymeJaxTest):
+    """Benchmark case that checks and times primal, JVP, and VJP execution."""

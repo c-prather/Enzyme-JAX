@@ -193,14 +193,14 @@ void plutoParallelize(mlir::affine::AffineForOp forOp, OpBuilder b) {
 
   // Creating empty 1-D affine.parallel op.
   mlir::affine::AffineParallelOp newPloop =
-      b.create<mlir::affine::AffineParallelOp>(
-          loc, TypeRange(), ArrayRef<arith::AtomicRMWKind>(), lowerBoundMap,
+      mlir::affine::AffineParallelOp::create(
+          b, loc, TypeRange(), ArrayRef<arith::AtomicRMWKind>(), lowerBoundMap,
           lowerBoundOperands, upperBoundMap, upperBoundOperands, 1);
   // Steal the body of the old affine for op and erase it.
   newPloop.getRegion().takeBody(forOp.getRegion());
 
   for (auto user : forOp->getUsers()) {
-    user->dump();
+    llvm::errs() << *user << "\n";
   }
   forOp.erase();
 }
